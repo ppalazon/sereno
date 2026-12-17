@@ -428,6 +428,40 @@ impl Env {
             .collect()
     }
 
+    /// Whether the agent holds the passphrase of `keygrip` in its cache, as its own `KEYINFO`
+    /// says, asked through the OpenPGP socket.
+    fn agent_has_cached(&self, keygrip: &str) -> bool {
+        let stream = UnixStream::connect(&self.gate_socket).unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        writeln!(writer, "KEYINFO {keygrip}").unwrap();
+        let mut cached = None;
+        loop {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0, "the Gate hung up");
+            if let Some(info) = line.strip_prefix("S KEYINFO ") {
+                // `<keygrip> <type> <serialno> <idstr> <cached> <protection> ...`
+                cached = info.split(' ').nth(4).map(|field| field == "1");
+            } else if line.starts_with("OK") || line.starts_with("ERR") {
+                break;
+            }
+        }
+        let _ = writeln!(writer, "BYE");
+        cached.expect("the agent answers KEYINFO for the key")
+    }
+
+    /// Every dialog shown so far, whichever program, oldest first.
+    fn all_dialogs(&self) -> Vec<String> {
+        fs::read_to_string(&self.log)
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with("sereno-"))
+            .map(str::to_owned)
+            .collect()
+    }
+
     fn gpg_copy(&self) -> PathBuf {
         gpg_copy()
     }
@@ -596,22 +630,48 @@ fn ssh_exchange(stream: &mut UnixStream, payload: &[u8]) -> Vec<u8> {
     answer
 }
 
-/// The public key blobs the ssh socket at `path` lists.
-fn ssh_blobs(path: &Path) -> Vec<Vec<u8>> {
+/// The public key blobs and comments the ssh socket at `path` lists.
+fn ssh_identities(path: &Path) -> Vec<(Vec<u8>, String)> {
     let mut stream = UnixStream::connect(path).unwrap();
     let answer = ssh_exchange(&mut stream, &[11]);
     assert_eq!(answer.first(), Some(&12), "{answer:?}");
     let count = u32::from_be_bytes(answer[1..5].try_into().unwrap());
     let mut rest = &answer[5..];
-    let mut blobs = Vec::new();
+    let mut identities = Vec::new();
     for _ in 0..count {
         let blob_len = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
-        blobs.push(rest[4..4 + blob_len].to_vec());
         let comment_len =
             u32::from_be_bytes(rest[4 + blob_len..8 + blob_len].try_into().unwrap()) as usize;
+        identities.push((
+            rest[4..4 + blob_len].to_vec(),
+            String::from_utf8_lossy(&rest[8 + blob_len..8 + blob_len + comment_len]).into_owned(),
+        ));
         rest = &rest[8 + blob_len + comment_len..];
     }
-    blobs
+    identities
+}
+
+/// The public key blobs the ssh socket at `path` lists.
+fn ssh_blobs(path: &Path) -> Vec<Vec<u8>> {
+    ssh_identities(path)
+        .into_iter()
+        .map(|(blob, _)| blob)
+        .collect()
+}
+
+/// The ssh fingerprint of `blob` as OpenSSH writes it: `SHA256:` and the unpadded base64 of the
+/// SHA-256 of the blob. Computed by `openssl`, not by the Gate's code.
+fn ssh_fingerprint(blob: &[u8]) -> String {
+    let mut child = Command::new("sh")
+        .args(["-c", "openssl dgst -sha256 -binary | base64 -w0 | tr -d ="])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(blob).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    format!("SHA256:{}", String::from_utf8(out.stdout).unwrap())
 }
 
 /// An ssh sign request for the key `blob`: `OK` for a signature, `FAILURE` for the refusal.
@@ -1714,6 +1774,100 @@ fn a_lockout_on_the_openpgp_socket_stops_use_on_the_ssh_socket() {
 }
 
 #[test]
+fn a_lockout_flushes_a_passphrase_an_ssh_sign_cached_for_every_socket() {
+    let env = Env::start_with_ssh();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign_on(SocketKind::Ssh, Via::Direct, &k1), "OK");
+    // The ssh sign put the passphrase in the agent's cache.
+    assert!(env.agent_has_cached(&k1));
+
+    // Another program wastes three PINs: a Lockout, on the OpenPGP socket.
+    env.helper_says(&["secret 9999", "secret 8888", "secret 7777"]);
+    assert_eq!(env.sign(Via::Direct, &k1), LOCKED_OUT);
+    assert!(!env.agent_has_cached(&k1), "the agent still holds the key");
+    assert_eq!(env.access.cache_time_left(&grip(&k1)), None);
+
+    // The next use needs the passphrase, through every Socket.
+    env.pinentry_says(&[
+        &format!("secrets {PASSPHRASE} 5678"),
+        &format!("secrets {PASSPHRASE} 4321"),
+    ]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+    env.access.cache_time_left(&grip(&k1)).unwrap();
+    // A Lockout on the ssh Socket flushes what the OpenPGP socket cached, too.
+    env.helper_says(&["secret 9999", "secret 8888", "secret 7777"]);
+    assert_eq!(env.sign_on(SocketKind::Ssh, Via::Direct, &k1), "FAILURE");
+    assert!(!env.agent_has_cached(&k1));
+    assert_eq!(env.sign_on(SocketKind::Ssh, Via::Direct, &k1), "OK");
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 3);
+}
+
+#[test]
+fn the_pin_and_the_agents_ssh_cache_end_together_with_the_cache_ttl() {
+    let env = Env::start_configured(PASSPHRASE, |config| {
+        config.ssh_socket = true;
+        config.cache_ttl = Duration::from_secs(3);
+    });
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign_on(SocketKind::Ssh, Via::Direct, &k1), "OK");
+    assert_eq!(
+        env.access.cache_time_left(&grip(&k1)),
+        Some(Duration::from_secs(3))
+    );
+
+    // The agent ages the cache of an ssh sign by the same lifetime, not by its own ssh one.
+    wait_for(|| !env.agent_has_cached(&k1));
+    assert!(!env.agent_has_cached(&k1), "the agent kept the key");
+    env.clock.advance(Duration::from_secs(3));
+    assert_eq!(env.access.cache_time_left(&grip(&k1)), None);
+
+    // The old PIN is gone: another program on the ssh Socket gets the passphrase dialog with a
+    // new PIN, not a PIN prompt.
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 5678")]);
+    assert_eq!(env.sign_on(SocketKind::Ssh, Via::Direct, &k1), "OK");
+    let dialogs = env.dialogs("sereno-pinentry");
+    assert_eq!(dialogs.len(), 2, "{dialogs:?}");
+    assert!(dialogs[1].contains("kind: AccessPin"), "{dialogs:?}");
+    assert!(env.dialogs("sereno-pin-prompt").is_empty());
+}
+
+#[test]
+fn a_key_flagged_confirm_keeps_the_agents_own_confirmation_after_the_access_pin() {
+    let env = Env::start_with_ssh();
+    let k1 = env.keys[0].primary.clone();
+    fs::write(env.home.join("sshcontrol"), format!("{k1} 0 confirm\n")).unwrap();
+    // The agent asks to confirm the use before it asks for the passphrase.
+    env.pinentry_says(&["confirm", &format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign_on(SocketKind::Ssh, Via::Direct, &k1), "OK");
+
+    // Another program: the Gate asks for the PIN first, the agent's confirmation comes after it,
+    // and a declined confirmation is the agent's refusal.
+    env.helper_says(&["secret 1234"]);
+    env.pinentry_says(&["decline"]);
+    assert_eq!(env.sign_on(SocketKind::Ssh, Via::Direct, &k1), "FAILURE");
+    let dialogs = env.all_dialogs();
+    let modes: Vec<&str> = dialogs
+        .iter()
+        .map(|dialog| {
+            if dialog.starts_with("sereno-pin-prompt") {
+                "pin"
+            } else if dialog.contains("mode: Confirm") {
+                "confirm"
+            } else {
+                "passphrase"
+            }
+        })
+        .collect();
+    assert_eq!(
+        modes,
+        ["confirm", "passphrase", "pin", "confirm"],
+        "{dialogs:?}"
+    );
+}
+
+#[test]
 fn a_blob_that_is_not_an_ssh_key_opens_no_dialog_and_unlocks_nothing() {
     let env = Env::start_with_ssh();
     let ssh = env.socket(SocketKind::Ssh).to_path_buf();
@@ -1731,6 +1885,48 @@ fn a_blob_that_is_not_an_ssh_key_opens_no_dialog_and_unlocks_nothing() {
         env.access.cache_time_left(&grip(&env.keys[1].primary)),
         None
     );
+}
+
+#[test]
+fn a_key_that_is_not_in_the_openpgp_keyring_shows_its_ssh_fingerprint_and_comment() {
+    let env = Env::start_with_ssh();
+    let k1 = env.keys[0].primary.clone();
+    let ssh = env.socket(SocketKind::Ssh).to_path_buf();
+    let (blob, comment) = ssh_identities(&ssh).remove(0);
+    // The dialog reads the public keyring: without the key in it, only the agent knows it.
+    fs::remove_file(env.home.join("pubring.kbx")).unwrap();
+
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign_on(SocketKind::Ssh, Via::Direct, &k1), "OK");
+    let dialogs = env.dialogs("sereno-pinentry");
+    assert_eq!(dialogs.len(), 1, "{dialogs:?}");
+    let fingerprint = format!("Fingerprint: {}", ssh_fingerprint(&blob));
+    for text in [&fingerprint, &format!("ssh key comment: {comment}")] {
+        assert!(dialogs[0].contains(text), "missing {text}: {dialogs:?}");
+    }
+    assert!(!dialogs[0].contains("Unavailable"), "{dialogs:?}");
+
+    // The next request is a PIN prompt of the helper: it shows the same.
+    env.helper_says(&["secret 1234"]);
+    assert_eq!(env.sign_on(SocketKind::Ssh, Via::Direct, &k1), "OK");
+    let prompts = env.dialogs("sereno-pin-prompt");
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert!(prompts[0].contains(&fingerprint), "{prompts:?}");
+}
+
+#[test]
+fn a_key_that_is_in_the_openpgp_keyring_shows_its_openpgp_user_id_and_fingerprint_on_ssh() {
+    let env = Env::start_with_ssh();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign_on(SocketKind::Ssh, Via::Direct, &k1), "OK");
+    let dialogs = env.dialogs("sereno-pinentry");
+    assert!(
+        dialogs[0].contains("User ID: Key One <one@example.org>"),
+        "{dialogs:?}"
+    );
+    assert!(!dialogs[0].contains("Fingerprint: SHA256:"), "{dialogs:?}");
+    assert!(!dialogs[0].contains("Unavailable"), "{dialogs:?}");
 }
 
 /// A visible skip: written straight to stderr, so the test harness does not capture it.

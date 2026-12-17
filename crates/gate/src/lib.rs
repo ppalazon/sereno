@@ -60,7 +60,9 @@ pub use agent::{Agent, AgentLauncher, AgentLink, KeyInfo, LaunchSpec, NamespaceL
 pub use audit::{
     Audit, AuditEvent, Blocked, IDENTIFIER as AUDIT_IDENTIFIER, JOURNAL_SOCKET, Journal, NoAudit,
 };
-pub use command_policy::{CommandPolicy, ForwardGated, GateDecision, GatedOperation, GatedRequest};
+pub use command_policy::{
+    CommandPolicy, ForwardGated, GateDecision, GatedOperation, GatedRequest, SshKey,
+};
 pub use config::{GateConfig, MAX_SPAN, parse_span};
 pub use display::{DisplayEnv, DisplayError};
 pub use error::Error;

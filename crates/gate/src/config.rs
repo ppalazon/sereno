@@ -40,7 +40,7 @@ pub struct GateConfig {
     pub agent_program: PathBuf,
     /// The pinentry the agent starts. `None` keeps `GnuPG`'s choice.
     pub pinentry_program: Option<PathBuf>,
-    /// `default-cache-ttl` and `max-cache-ttl` of the agent.
+    /// `default-cache-ttl`, `max-cache-ttl` and their `-ssh` twins of the agent.
     pub cache_ttl: Duration,
     /// When Access Sessions end: after `idle` without use, and after `hard` whatever the use.
     pub session_timings: SessionTimings,
@@ -129,6 +129,12 @@ impl GateConfig {
             "--default-cache-ttl",
             &ttl,
             "--max-cache-ttl",
+            &ttl,
+            // The ssh socket ages the one shared cache with its own, shorter lifetimes unless
+            // told otherwise: the Access PIN would outlive the unlock.
+            "--default-cache-ttl-ssh",
+            &ttl,
+            "--max-cache-ttl-ssh",
             &ttl,
         ]
         .into_iter()

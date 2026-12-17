@@ -101,6 +101,8 @@ const MAX_ATTEMPTS: usize = 8;
 
 /// How long the public key listing for the dialog may take. The agent is blocked on it.
 const KEY_LISTING_TIMEOUT: Duration = Duration::from_secs(3);
+/// What the dialog says of a key the Gate has no description for.
+const UNAVAILABLE: &str = "Unavailable";
 
 /// Settings of the Access PIN and the Access Sessions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -416,7 +418,7 @@ impl AccessControl {
             operation: request.operation.describe().into(),
             socket: request.socket,
             uid: "Unavailable (not supplied by the Gate keyring)".into(),
-            fingerprint: "Unavailable".into(),
+            fingerprint: UNAVAILABLE.into(),
             cache: self.cache_time_left(keygrip).map_or_else(
                 || "Not cached; passphrase required".into(),
                 |left| format!("{} left", human_duration(left)),
@@ -455,12 +457,20 @@ impl AccessControl {
                         }
                         _ => {}
                     }
-                    if !uid.is_empty() && context.fingerprint != "Unavailable" {
+                    if !uid.is_empty() && context.fingerprint != UNAVAILABLE {
                         context.uid = uid.into();
                         break;
                     }
                 }
             }
+        }
+        // A key the agent lists as an ssh key may not be in the keyring at all: the agent's own
+        // name for it is all there is to show.
+        if context.fingerprint == UNAVAILABLE
+            && let Some(key) = &request.ssh_key
+        {
+            context.fingerprint.clone_from(&key.fingerprint);
+            context.uid = format!("ssh key comment: {}", key.comment);
         }
         context
     }
@@ -860,9 +870,15 @@ impl GateDecision for AccessControl {
             .is_ok_and(|(n, _)| n == 1)
             && kind[0] == sereno_control::PHRASE_REQUEST
         {
+            // The agent announces the pinentries of requests on its standard socket. The one
+            // for an ssh request is not announced, and the agent's own confirmation dialog of a
+            // key flagged `confirm` asks for the phrase before it asks about any key, so a
+            // child of the agent while an ssh request waits is as good as an announced one.
             let authorized = self.agent.get().is_some_and(|agent| {
-                self.procfs.parent(peer.pid) == Some(agent.pid())
-                    && lock(&self.state).launched.contains_key(&peer.pid)
+                self.procfs.parent(peer.pid) == Some(agent.pid()) && {
+                    let state = lock(&self.state);
+                    state.launched.contains_key(&peer.pid) || !state.ssh_requests.is_empty()
+                }
             });
             if authorized {
                 let _ = sereno_control::write_phrase(&mut stream, self.phrase.as_deref());

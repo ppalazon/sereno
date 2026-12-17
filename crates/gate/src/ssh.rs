@@ -120,22 +120,28 @@ pub(crate) fn sign_request_blob(body: &[u8]) -> Option<&[u8]> {
     (flags.len() == 4).then_some(blob)
 }
 
-/// Whether the identities answer `answer` (the whole frame payload, type byte included) holds the
-/// public key `blob`. `None` when `answer` is not a well-formed identities answer.
-pub(crate) fn identities_hold(answer: &[u8], blob: &[u8]) -> Option<bool> {
-    let (&kind, rest) = answer.split_first()?;
-    if kind != IDENTITIES_ANSWER {
-        return None;
-    }
-    let (count, mut rest) = rest.split_first_chunk::<4>()?;
-    let mut found = false;
-    for _ in 0..u32::from_be_bytes(*count) {
-        let (key, after) = take_string(rest)?;
-        let (_comment, after) = take_string(after)?;
-        found |= key == blob;
-        rest = after;
-    }
-    rest.is_empty().then_some(found)
+/// The comment the identities answer `answer` (the whole frame payload, type byte included)
+/// gives the public key `blob`: `None` when it does not list the key. An error when `answer` is
+/// not a well-formed identities answer.
+pub(crate) fn identity_comment(answer: &[u8], blob: &[u8]) -> io::Result<Option<Vec<u8>>> {
+    let parsed = (|| {
+        let (&kind, rest) = answer.split_first()?;
+        if kind != IDENTITIES_ANSWER {
+            return None;
+        }
+        let (count, mut rest) = rest.split_first_chunk::<4>()?;
+        let mut found = None;
+        for _ in 0..u32::from_be_bytes(*count) {
+            let (key, after) = take_string(rest)?;
+            let (comment, after) = take_string(after)?;
+            if key == blob {
+                found = Some(comment.to_vec());
+            }
+            rest = after;
+        }
+        rest.is_empty().then_some(found)
+    })();
+    parsed.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "malformed identities answer"))
 }
 
 /// Writes `payload` as one frame, in one write.

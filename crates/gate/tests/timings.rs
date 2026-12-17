@@ -50,6 +50,28 @@ fn the_cache_lifetime_reaches_the_agents_command_line() {
 }
 
 #[test]
+fn the_ssh_cache_lifetimes_equal_the_cache_lifetime() {
+    // The agent ages a passphrase cached by an ssh sign with its own, shorter `-ssh` lifetimes
+    // (30 minutes and 2 hours). Left alone they would end the unlock before the Access PIN.
+    let home = TestHome::empty();
+    let mut config = home.config();
+    config.cache_ttl = Duration::from_secs(1234);
+    let gate = RunningGate::start(config, Launcher::Unisolated).unwrap();
+    let arguments = agent_arguments(gate.agent_pid);
+    assert_eq!(
+        value_after(&arguments, "--default-cache-ttl-ssh"),
+        Some("1234"),
+        "{arguments:?}"
+    );
+    assert_eq!(
+        value_after(&arguments, "--max-cache-ttl-ssh"),
+        Some("1234"),
+        "{arguments:?}"
+    );
+    gate.stop();
+}
+
+#[test]
 fn the_default_cache_lifetime_is_eight_hours() {
     let home = TestHome::empty();
     let gate = RunningGate::start(home.config(), Launcher::Unisolated).unwrap();

@@ -43,8 +43,8 @@ passphrase dialog) is written to the systemd journal of the user, without secret
 Timings. A DURATION is whole seconds, or a number with the unit s, m, h or d (90, 5m, 8h).\n\
 It must be positive and at most 2147483647 seconds. Each option also takes --option=DURATION.\n\
   --cache-ttl DURATION            how long the agent keeps a Cached Key: its\n\
-                                  default-cache-ttl and max-cache-ttl, and the life of the\n\
-                                  Access PIN (default: 8h)\n\
+                                  default-cache-ttl and max-cache-ttl (also the -ssh\n\
+                                  ones), and the life of the Access PIN (default: 8h)\n\
   --session-idle-timeout DURATION an Access Session ends after this long without use\n\
                                   (default: 5m)\n\
   --session-hard-cap DURATION     an Access Session ends this long after it began, however\n\

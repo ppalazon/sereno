@@ -110,7 +110,7 @@ A DURATION is whole seconds, or a number with the unit `s`, `m`, `h` or `d` (`90
 
 | Flag | Default | What it does |
 |---|---|---|
-| `--cache-ttl DURATION` | `8h` | How long the agent keeps a Cached Key (`default-cache-ttl` and `max-cache-ttl`). Also the life of the Access PIN. |
+| `--cache-ttl DURATION` | `8h` | How long the agent keeps a Cached Key (`default-cache-ttl`, `max-cache-ttl` and their `-ssh` twins). Also the life of the Access PIN. |
 | `--session-idle-timeout DURATION` | `5m` | An Access Session ends after this long without use. |
 | `--session-hard-cap DURATION` | `30m` | An Access Session ends this long after it began, however busy it was. Not shorter than the idle timeout. |
 | `--dialog-timeout DURATION` | `60s` | A dialog nobody answers for this long counts as cancelled, not as a wrong PIN. Applies to the passphrase dialog and the PIN prompt; the time starts again after each wrong PIN. |

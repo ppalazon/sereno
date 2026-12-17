@@ -80,6 +80,7 @@ use sereno_control::{Keygrip, SocketKind};
 use crate::agent::AgentLink;
 use crate::audit::{Audit, AuditEvent, Blocked, NoAudit};
 use crate::display::{DisplayEnv, DisplayError};
+use crate::fingerprint::ssh_fingerprint;
 use crate::policy::{
     Command, Peer, PeerCred, Policy, SessionPolicy, SshRequest, SshSessionPolicy, SshVerdict,
     Verdict,
@@ -220,6 +221,18 @@ pub struct GatedRequest {
     pub socket: SocketKind,
     /// Client text, never trusted as key metadata.
     pub description: String,
+    /// How the agent names the key on the ssh Socket. `None` on the other Sockets.
+    pub ssh_key: Option<SshKey>,
+}
+
+/// An ssh key as the agent lists it: the only description of a key that is not in the `OpenPGP`
+/// keyring.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshKey {
+    /// `SHA256:` and the unpadded base64 of the SHA-256 of the public key.
+    pub fingerprint: String,
+    /// The comment of the agent's listing of the key.
+    pub comment: String,
 }
 
 /// Decides whether a gated command may go on to the agent, and follows what becomes of it.
@@ -391,9 +404,7 @@ impl SshSession {
     fn sign(&mut self, body: &[u8]) -> Option<SshVerdict> {
         let blob = ssh::sign_request_blob(body)?;
         let agent = self.policy.agent.get()?;
-        if !agent.lists_ssh_key(blob).ok()? {
-            return None;
-        }
+        let comment = agent.ssh_comment(blob).ok()??;
         let keygrip = agent.ssh_keygrip(blob).ok()??;
         let request = GatedRequest {
             operation: GatedOperation::Authenticate,
@@ -401,6 +412,10 @@ impl SshSession {
             requester: self.requester.clone(),
             socket: self.socket,
             description: String::new(),
+            ssh_key: Some(SshKey {
+                fingerprint: ssh_fingerprint(blob),
+                comment,
+            }),
         };
         let verdict = match self.policy.display.check() {
             Ok(()) => self.policy.decision.decide(&request),
@@ -564,6 +579,7 @@ impl SessionPolicy for CommandSession {
                     requester: self.requester.clone(),
                     socket: self.socket,
                     description: self.description.clone(),
+                    ssh_key: None,
                 };
                 let verdict = match self.policy.display.check() {
                     Ok(()) => self.policy.decision.decide(&request),

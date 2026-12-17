@@ -234,18 +234,18 @@ impl AgentLink {
         Ok(client)
     }
 
-    /// Whether `blob` is one of the public keys in the agent's own answer to the ssh request
-    /// identities message (`sshcontrol`, `Use-for-ssh` or a card key).
-    pub(crate) fn lists_ssh_key(&self, blob: &[u8]) -> io::Result<bool> {
+    /// The comment the agent's own answer to the ssh request identities message (`sshcontrol`,
+    /// `Use-for-ssh` or a card key) gives the public key `blob`. `None` when it does not list the
+    /// key.
+    pub(crate) fn ssh_comment(&self, blob: &[u8]) -> io::Result<Option<String>> {
         let mut stream = self.stream(AGENT_SSH_SOCKET_NAME, SSH_KEY_TIMEOUT)?;
         ssh::write_frame(&mut stream, &[ssh::REQUEST_IDENTITIES])?;
         let mut answer = Vec::new();
         if !ssh::read_frame(&mut stream, ssh::MAX_REPLY, &mut answer)? {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
-        ssh::identities_hold(&answer, blob).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "malformed identities answer")
-        })
+        Ok(ssh::identity_comment(&answer, blob)?
+            .map(|comment| String::from_utf8_lossy(&comment).into_owned()))
     }
 
     /// The keygrip of the ssh key with the public key `blob`, from the agent's own listing of
