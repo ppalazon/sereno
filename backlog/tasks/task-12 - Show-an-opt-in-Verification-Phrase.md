@@ -1,21 +1,48 @@
-# 12: Show an opt-in Verification Phrase
+---
+id: TASK-12
+title: Show an opt-in Verification Phrase
+status: Done
+assignee: []
+created_date: '2026-12-17T13:01:03Z'
+updated_date: '2026-12-17T13:42:16Z'
+labels: []
+milestone: m-0
+dependencies:
+  - TASK-07
+documentation:
+  - backlog/docs/01-sereno/doc-01 - Sereno-spec.md
+ordinal: 12000
+---
 
-**What to build:** At Gate start the user can opt in to a Verification Phrase from a command (for example fortune) or an inherited fd; it appears in every genuine dialog.
+## Description
 
-**Blocked by:** 07 (Require the Access PIN from a second Requester)
+<!-- SECTION:DESCRIPTION:BEGIN -->
+At Gate start the user can opt in to a Verification Phrase from a command (for example fortune) or an inherited fd; it appears in every genuine dialog.
+<!-- SECTION:DESCRIPTION:END -->
 
-**Status:** resolved
-
-- [x] The Gate runs the command itself with no shell; output sanitized to printable text, about 200 characters at most.
-- [x] If the command fails the Gate refuses to start.
-- [x] The phrase never appears in argv, environment or files; it reaches pinentry and the dialog over the private control socket.
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [x] #1 The Gate runs the command itself with no shell; output sanitized to printable text, about 200 characters at most.
+- [x] #2 If the command fails the Gate refuses to start.
+- [x] #3 The phrase never appears in argv, environment or files; it reaches pinentry and the dialog over the private control socket.
+<!-- AC:END -->
 
 ## Comments
 
-From ticket 07: the control socket is at `<runtime>/control` (0600, env `SERENO_GATE_CONTROL` for the agent); its wire format lives in the `sereno-control` crate.
+<!-- COMMENTS:BEGIN -->
+author: scratch-import
+created: 2026-12-17T13:01:09Z
 
-## Answer
+---
 
+From TASK-07: the control socket is at `<runtime>/control` (0600, env `SERENO_GATE_CONTROL` for the agent); its wire format lives in the `sereno-control` crate.
+
+---
+<!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
 The Gate takes the phrase at start from `--verification-phrase=COMMAND` or `--verification-phrase-fd N` (N >= 3, mutually exclusive) and holds it in locked memory.
 
 - The command is split into argv by the Gate and run directly: no shell, no expansion, stdin closed, stderr dropped, 2 second limit, process group killed afterwards. Only stdout is read (8 KiB).
@@ -27,3 +54,4 @@ The Gate takes the phrase at start from `--verification-phrase=COMMAND` or `--ve
 - Limit: an X11 screen capture can still copy the displayed phrase.
 
 Seams: sanitizing, parsing and failure cases; CLI option errors and fd handoff; the control-socket exchange and a stranger refused (`access_pin`); all four dialog kinds through a scripted provider; real X11 pixel comparison of the pinentry and the helper dialogs; no phrase in argv, environment, runtime files or logs.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,8 +1,15 @@
+---
+id: doc-01
+title: Sereno spec
+type: specification
+created_date: '2026-12-17T13:28:16Z'
+updated_date: '2026-12-17T13:42:04Z'
+---
 Status: ready-for-agent
 
 # Sereno
 
-Terms follow `GLOSSARY.md`. The architecture decision is `docs/adr/0001-gate-in-front-of-gpg-agent.md`. The full design and build order are in `design.md` in this directory.
+Terms follow `GLOSSARY.md`. The architecture decision is `docs/adr/0001-gate-in-front-of-gpg-agent.md`. The full design and build order are in `doc-02`.
 
 ## Problem Statement
 
@@ -86,7 +93,7 @@ A replacement for the pinentry-and-agent front end that keeps GnuPG's own agent 
   - Gated by PIN: `PKSIGN`, `PKDECRYPT`. (`PKAUTH` does not exist in the 2.4.9 agent.) A positional argument (a cache nonce) is rejected.
   - Passed through: `NOP`, `BYE`, `RESET`, `GETINFO version`, `HAVEKEY`, `KEYINFO`, `SIGKEY`, `SETKEY`, `SETHASH`, `SETKEYDESC`, `READKEY`, plus the client's `END` and `CAN` lines while an `INQUIRE` is open.
   - `OPTION` filtered by name. Passed: `agent-awareness`, `lc-ctype`, `lc-messages`. Swallowed with `OK` and not forwarded (a client such as `gpg` treats an error on these as fatal): `ttyname`, `ttytype`, `display`, `xauthority`, `pinentry-user-data`, `allow-pinentry-notify`. `putenv` is answered `ERR` unknown option, which `gpg` tolerates. Blocked: `pinentry-mode` (loopback would let a client unlock without the Gate), `use-cache-for-signing`, `cache-ttl-opt-preset`, `s2k-count`, `pretend-request-origin`, `ephemeral` and unlisted names.
-  - Blocked with an error: every other command, notably `GET_PASSPHRASE`, `PRESET_PASSPHRASE`, `CLEAR_PASSPHRASE`, `EXPORT_KEY`, `IMPORT_KEY`, `DELETE_KEY`, `GENKEY`, `PASSWD`, `GET_CONFIRMATION`, `SCD`, `KEYATTR`, `UPDATESTARTUPTTY`, `GETVAL`, `PUTVAL`, `KILLAGENT`, `RELOADAGENT`, `INPUT`, `OUTPUT`. `GETINFO` subcommands other than `version` are blocked. The full per-command table and the verified agent settings are in `findings.md`.
+  - Blocked with an error: every other command, notably `GET_PASSPHRASE`, `PRESET_PASSPHRASE`, `CLEAR_PASSPHRASE`, `EXPORT_KEY`, `IMPORT_KEY`, `DELETE_KEY`, `GENKEY`, `PASSWD`, `GET_CONFIRMATION`, `SCD`, `KEYATTR`, `UPDATESTARTUPTTY`, `GETVAL`, `PUTVAL`, `KILLAGENT`, `RELOADAGENT`, `INPUT`, `OUTPUT`. `GETINFO` subcommands other than `version` are blocked. The full per-command table and the verified agent settings are in `doc-03`.
   - Checked against the 2.4.9 agent source and behaviour (ticket 01).
 - **Display handling.** The Gate fixes `DISPLAY` and `XAUTHORITY` from its own startup environment and ignores the client's values. The agent is started with those two variables in its environment and `keep-display` in `gpg-agent.conf`; otherwise it strips `DISPLAY` from its own environment. With no usable X11 display, or on a Wayland-only session, it answers with an Assuan error. X11 only; XWayland offers weaker protection.
 - **Dialog contents.** **Requester** chain; key user ID, fingerprint and operation; the agent's description text labelled untrusted; cache time left; the **Verification Phrase** if enabled. The window opens centred horizontally on the monitor that holds the focused window (`_NET_ACTIVE_WINDOW`), else the pointer, else the whole screen (RandR 1.5 reports the monitors), and at one third of its height; it is not movable while the grabs are held. The focused field shows a static text cursor after its last dot; its position depends only on the number of characters typed. The agent cannot report the time left (`KEYINFO` only reports cached or not), so the Gate tracks the cache start time itself. The dialog ignores key events with the `send_event` flag set (`XSendEvent` delivers them to a grabbing window). A user-triggered "yield grabs" key (for example F2) releases the keyboard and pointer grabs for a bounded time so KeePassXC's global auto-type hotkey can fire, then re-grabs; while a grab is held that hotkey never reaches KeePassXC.
@@ -96,7 +103,7 @@ A replacement for the pinentry-and-agent front end that keeps GnuPG's own agent 
 - **Sockets.** Only the OpenPGP socket is served. The agent runs with `extra-socket none` and `browser-socket none`. The SSH socket cannot be disabled in 2.4.9 (it is always created and answers the ssh-agent protocol); it stays unreachable because it lives in the agent's private namespace. The agent also runs with `disable-scdaemon` and `no-allow-loopback-pinentry`.
 - **Audit.** Every decision goes to the user journal with no secrets. A **Lockout** also sends a desktop notification.
 - **Stack.** Rust 1.100.1 pinned in `mise.toml`; `x11rb` for X11; a small bundled-font rasterizer for text; own Assuan implementation with no `libassuan` binding; no toolkit, fontconfig or input-method code. GnuPG 2.4.x and newer.
-- **Build order** is in `design.md` (steps 1 to 8). Step 1, the workspace, is done.
+- **Build order** is in `doc-02` (steps 1 to 8). Step 1, the workspace, is done.
 
 ## Testing Decisions
 
@@ -106,7 +113,7 @@ A replacement for the pinentry-and-agent front end that keeps GnuPG's own agent 
 - **Seam 3, the X11 dialog under a headless X server.** Used only for behaviour that needs X11: keyboard and pointer grab, masked input, paste policy (target types, size cap, control characters, `INCR` rejection, property deleted), dialog timeout, and the unmistakable layout. Tests inject real key events.
 - **Parser tests** are inputs to seams 1 and 2: property-based and fuzz inputs, not a fourth seam. Malformed input must produce an error, never a panic.
 - **Prior art.** None; the repository is empty. The `secmem` hardening test (a non-dumpable process refuses same-user reads of its memory) was prototyped manually and worked in a sandbox.
-- **Verified early (ticket 01):** all four items are verified; results and corrections are in `findings.md`.
+- **Verified early (ticket 01):** all four items are verified; results and corrections are in `doc-03`.
 
 ## Out of Scope
 

@@ -1,6 +1,13 @@
+---
+id: doc-04
+title: Sereno open risks
+type: other
+created_date: '2026-12-17T13:28:16Z'
+updated_date: '2026-12-17T13:42:05Z'
+---
 # Open risks
 
-Status: needs a user decision (R1, R2). Raised by ticket 04. Both are still open on the integration branch: the Gate runs the agent in a user and mount namespace with a `tmpfs` over the agent's socket directory only. Real-namespace tests skip on a host that refuses unprivileged user namespaces, so none of this has been verified by a passing run. `spec.md` (Isolation) and `docs/setup.md` (Known limits) say the same.
+Status: needs a user decision (R1, R2). Raised by ticket 04. Both are still open on the integration branch: the Gate runs the agent in a user and mount namespace with a `tmpfs` over the agent's socket directory only. Real-namespace tests skip on a host that refuses unprivileged user namespaces, so none of this has been verified by a passing run. `doc-01` (Isolation) and `docs/setup.md` (Known limits) say the same.
 
 ## R1: User namespace may weaken memory protection
 

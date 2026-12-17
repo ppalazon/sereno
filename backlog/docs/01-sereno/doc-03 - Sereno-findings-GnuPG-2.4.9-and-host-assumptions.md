@@ -1,10 +1,17 @@
+---
+id: doc-03
+title: 'Sereno findings: GnuPG 2.4.9 and host assumptions'
+type: other
+created_date: '2026-12-17T13:28:16Z'
+updated_date: '2026-12-17T13:42:04Z'
+---
 # Findings: GnuPG 2.4.9 and host assumptions (ticket 01)
 
 Host: gpg/gpg-agent 2.4.9, libgcrypt 1.12.5, Linux 7.3.7, Yama `ptrace_scope=1`, Xvfb 21.1, KeePassXC 2.8.0. Agent source read at tag `gnupg-2.4.9` (`agent/command.c`, `findkey.c`, `call-pinentry.c`, `cache.c`, `gpg-agent.c`, `common/asshelp.c`, `common/session-env.c`). Every behaviour below was also run against the real agent with a throwaway `GNUPGHOME`, a passphrase-protected RSA key plus encryption subkey, and a logging pinentry. Test scripts are in `/tmp/sereno-notes/evidence-01/` (not in the repo).
 
 Notation: `C>` is client to agent, `A>` is agent to client.
 
-## Summary of corrections to spec.md and design.md
+## Summary of corrections to doc-01 and doc-02
 
 | # | Assumption | Result | Fix applied |
 |---|---|---|---|

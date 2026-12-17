@@ -1,16 +1,66 @@
-# 13: Write an audit journal
+---
+id: TASK-13
+title: Write an audit journal
+status: Done
+assignee: []
+created_date: '2026-12-17T13:01:03Z'
+updated_date: '2026-12-17T13:42:16Z'
+labels: []
+milestone: m-0
+dependencies:
+  - TASK-05
+  - TASK-09
+documentation:
+  - backlog/docs/01-sereno/doc-01 - Sereno-spec.md
+ordinal: 13000
+---
 
-**What to build:** Every Gate decision (allowed, denied, Lockout, blocked command, paste) goes to the user journal without secrets.
+## Description
 
-**Blocked by:** 05 (Enforce the Gate command policy), 09 (Lock out after three wrong PINs)
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Every Gate decision (allowed, denied, Lockout, blocked command, paste) goes to the user journal without secrets.
+<!-- SECTION:DESCRIPTION:END -->
 
-**Status:** resolved
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [x] #1 Each decision type produces a journal entry.
+- [x] #2 No Passphrase, PIN or phrase ever appears in a log line.
+<!-- AC:END -->
 
-- [x] Each decision type produces a journal entry.
-- [x] No Passphrase, PIN or phrase ever appears in a log line.
+## Comments
 
-## Answer
+<!-- COMMENTS:BEGIN -->
+author: scratch-import
+created: 2026-12-17T13:01:09Z
 
+---
+
+From TASK-11 (paste): the dialog's `Answer` does not report whether a paste happened. A small API addition is needed so the journal can record paste events.
+
+---
+
+author: scratch-import
+created: 2026-12-17T13:01:09Z
+
+---
+
+From TASK-09 (Lockout): `AccessControl::lockout(request, keygrip)` is the single transition. It has Requester, operation and keygrip available. Emit the Lockout audit event there before the best-effort desktop notification, even if clearing the agent cache fails.
+
+---
+
+author: scratch-import
+created: 2026-12-17T13:01:09Z
+
+---
+
+`demand_pin` distinguishes wrong PIN, correct PIN, cancellation, timeout and helper failure. Never log `SecretBuf`, entered PINs or pending PINs. Ordinary wrong PIN and Lockout both return BAD_PIN code `67108951`. Record the transition explicitly instead of inferring it from that code.
+
+---
+<!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Every Gate decision is one entry in the user's systemd journal (`journalctl --user -t sereno-gate`). `Journal` writes the native protocol to `/run/systemd/journal/socket` with a plain datagram socket, so there is no new dependency. `sereno-gate --journal-socket PATH` moves the socket; the tests bind their own where `journald` would be. A journal that cannot be written never fails a decision: the first loss is reported on standard error.
 
 | `SERENO_EVENT` | Written by | Fields |
@@ -28,11 +78,4 @@ Paste reaches the Gate through a new control-socket request (`sereno_control::PA
 Tests: `crates/gate/tests/audit.rs` (the journal writer against a fake `journald`), `crates/pinentry/tests/audit.rs` (seam 1: each decision type through the real Gate, the Lockout entry present when the notification is sent, a scan of all entries for the planted passphrase, PIN, wrong PIN and secrets hidden in blocked commands), `crates/pinentry/tests/stdio.rs` (seam 2: paste notice sent and not sent), `crates/control/tests/frame.rs`, and `the_answer_says_whether_text_was_pasted` in `crates/dialog/tests/paste.rs` (Xvfb).
 
 Not verified: delivery to a real `journald`; the paste notice from the real X11 dialog through a real pinentry (the dialog flag and the notice are tested separately).
-
-## Comments
-
-From ticket 11 (paste): the dialog's `Answer` does not report whether a paste happened. A small API addition is needed so the journal can record paste events.
-
-From ticket 09 (Lockout): `AccessControl::lockout(request, keygrip)` is the single transition. It has Requester, operation and keygrip available. Emit the Lockout audit event there before the best-effort desktop notification, even if clearing the agent cache fails.
-
-`demand_pin` distinguishes wrong PIN, correct PIN, cancellation, timeout and helper failure. Never log `SecretBuf`, entered PINs or pending PINs. Ordinary wrong PIN and Lockout both return BAD_PIN code `67108951`. Record the transition explicitly instead of inferring it from that code.
+<!-- SECTION:FINAL_SUMMARY:END -->

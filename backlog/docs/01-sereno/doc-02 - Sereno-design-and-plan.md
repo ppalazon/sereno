@@ -1,3 +1,10 @@
+---
+id: doc-02
+title: Sereno design and plan
+type: specification
+created_date: '2026-12-17T13:28:16Z'
+updated_date: '2026-12-17T13:42:04Z'
+---
 # Sereno: design and plan
 
 Terms follow `GLOSSARY.md`. The architecture decision is in `docs/adr/0001-gate-in-front-of-gpg-agent.md`.
@@ -36,7 +43,7 @@ On X11, show the user who is asking for a private key and why, and require an **
 - Command allowlist, default-deny:
   - Gated by PIN: `PKSIGN`, `PKDECRYPT` (`PKAUTH` does not exist in the 2.4.9 agent).
   - Passed through: `NOP`, `BYE`, `RESET`, `GETINFO version`, `HAVEKEY`, `KEYINFO`, `SIGKEY`, `SETKEY`, `SETHASH`, `SETKEYDESC`, `READKEY`.
-  - `OPTION` filtered by option name. Pass `agent-awareness`, `lc-ctype`, `lc-messages`. Swallow with `OK` (clients treat an error as fatal): `ttyname`, `ttytype`, `display`, `xauthority`, `pinentry-user-data`, `allow-pinentry-notify`. Answer `putenv` with unknown-option `ERR`. Block `pinentry-mode` and unlisted names. Details: `findings.md`.
+  - `OPTION` filtered by option name. Pass `agent-awareness`, `lc-ctype`, `lc-messages`. Swallow with `OK` (clients treat an error as fatal): `ttyname`, `ttytype`, `display`, `xauthority`, `pinentry-user-data`, `allow-pinentry-notify`. Answer `putenv` with unknown-option `ERR`. Block `pinentry-mode` and unlisted names. Details: `doc-03`.
   - Blocked with `ERR`: `GET_PASSPHRASE`, `PRESET_PASSPHRASE`, `EXPORT_KEY`, `IMPORT_KEY`, `DELETE_KEY`, `KILLAGENT`, `RELOADAGENT`, and anything unlisted.
 - `DISPLAY` and `XAUTHORITY` are fixed from the gate's own startup environment; client values are ignored. Without a usable X11 display, or on Wayland-only sessions, fail closed with an Assuan `ERR`.
 - Only `S.gpg-agent` is exposed. The agent runs with `extra-socket none` and `browser-socket none`; the SSH socket cannot be disabled and stays unreachable inside the private namespace.
@@ -60,18 +67,18 @@ Each step ships with tests and leaves the tree green.
 3. **`secmem`.** Locked, zero-on-drop buffers; `RLIMIT_CORE=0`; `PR_SET_DUMPABLE=0`. Test that a non-dumpable process refuses same-user `/proc/<pid>/mem` reads.
 4. **`dialog`.** X11 window with keyboard and pointer grab, masked input, Requester and key info layout, paste policy, **Verification Phrase** line. Tested against a headless X server.
 5. **`pinentry`.** Assuan server wiring `SETDESC`, `SETPROMPT`, `SETERROR`, `GETPIN`, `CONFIRM`, `MESSAGE`; two-field dialog; sends the pending PIN to the gate control socket.
-6. **`gate` core.** Spawns the real agent in the private namespace (a `tmpfs` over its socket directory; the planned X11 bind mounts were not built, see `open-risks.md` R2), supervises it, proxies the OpenPGP socket with the allowlist and `OPTION` filter.
+6. **`gate` core.** Spawns the real agent in the private namespace (a `tmpfs` over its socket directory; the planned X11 bind mounts were not built, see `doc-04` R2), supervises it, proxies the OpenPGP socket with the allowlist and `OPTION` filter.
 7. **Gate access control.** `SO_PEERCRED` plus `/proc` Requester resolution; **Access Sessions** with idle and hard expiry; pending-to-active PIN promotion; **Lockout** and notification; journal audit.
 8. **Hardening.** `seccomp` for the dialog helper, then end-to-end tests with real `gpg` 2.4.x signing and decrypting through the gate.
 
 ## Verified early
 
-All four early checks are done (ticket 01). Results, evidence and the agent settings they imply are in `findings.md`.
+All four early checks are done (ticket 01). Results, evidence and the agent settings they imply are in `doc-03`.
 
 ## Known limits
 
 - Keys without a passphrase skip the **Access PIN**: the agent has no **Cached Key** for them, so the Gate forwards `PKSIGN` and `PKDECRYPT` unchecked. Only passphrase-protected keys are gated.
-- Isolation is partial. The agent runs in a private user and mount namespace with a `tmpfs` over its socket directory only; there are no bind mounts and no `pivot_root`, so it sees the host file system. A same-user process outside the namespace may still read its memory (open risk R1, unresolved). The real-namespace tests are unverified on a host without user namespaces. See `open-risks.md`.
+- Isolation is partial. The agent runs in a private user and mount namespace with a `tmpfs` over its socket directory only; there are no bind mounts and no `pivot_root`, so it sees the host file system. A same-user process outside the namespace may still read its memory (open risk R1, unresolved). The real-namespace tests are unverified on a host without user namespaces. See `doc-04`.
 - Any X11 client can capture the screen, so a **Verification Phrase** shown once can be copied into a fake dialog.
 - A keyboard grab does not hide keystrokes from `XRecord`, XInput2 raw events or `XQueryKeymap` polling.
 - No screen-reader support.
