@@ -6,5 +6,21 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# Xvfb launcher, XTest typist and window capture for the tests of this crate and of its users.
+# Not part of the shipping programs.
+test-support = ["x11rb/xtest"]
+
+[dependencies]
+fontdue = "0.9"
+rustix = { version = "1.1", features = ["event"] }
+sp-secmem = { path = "../secmem" }
+x11rb = { version = "0.13", features = ["randr"] }
+xkeysym = "0.2"
+
+[dev-dependencies]
+# Enables the feature above for `cargo test` only.
+sp-dialog = { path = ".", features = ["test-support"] }
+
 [lints]
 workspace = true
