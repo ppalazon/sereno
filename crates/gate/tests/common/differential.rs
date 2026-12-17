@@ -63,8 +63,13 @@ pub trait Reply: fmt::Debug {
     fn class(&self) -> Class;
     /// What a client reads from an allowed answer, without description texts and volatile values.
     fn data(&self) -> Vec<Vec<u8>>;
-    /// A short text for the results matrix.
+    /// A short text for failure messages.
     fn summary(&self) -> String;
+    /// The answer as the results matrix shows it: the same on every run, so no process IDs,
+    /// paths, keygrips or other volatile values.
+    fn answer(&self) -> String {
+        self.summary()
+    }
 }
 
 /// A client of one Socket: it connects to a path and exchanges one request for one answer.
@@ -126,6 +131,8 @@ pub enum Verdict {
     BothRefuse,
     /// The Gate refused what the reference allowed, as the deviation list says it does.
     Stricter(&'static str),
+    /// A property of the Gate alone held in real namespaces; there is no reference answer.
+    Verified,
     /// The row did not run; the text is the missing prerequisite.
     NotRun(String),
 }
@@ -136,6 +143,7 @@ impl fmt::Display for Verdict {
             Self::Same => f.write_str("same"),
             Self::BothRefuse => f.write_str("both refuse"),
             Self::Stricter(name) => write!(f, "stricter: {name}"),
+            Self::Verified => f.write_str("verified"),
             Self::NotRun(why) => write!(f, "not run: {why}"),
         }
     }
@@ -335,8 +343,8 @@ impl<'a, W: Wire> Differential<'a, W> {
         let row = |verdict| Row {
             socket: self.socket,
             case: case.id.clone(),
-            reference: a.summary(),
-            gate: b.summary(),
+            reference: a.answer(),
+            gate: b.answer(),
             verdict,
         };
         let verdict = verdict?;
@@ -424,6 +432,39 @@ impl AssuanReply {
 }
 
 impl Reply for AssuanReply {
+    fn answer(&self) -> String {
+        let last = self.last();
+        if self.inquired {
+            let keyword = self
+                .lines
+                .iter()
+                .filter_map(|line| line.strip_prefix(b"INQUIRE "))
+                .find_map(|rest| rest.split(|b| *b == b' ').next())
+                .map_or_default(|word| String::from_utf8_lossy(word).into_owned());
+            return format!("INQUIRE {keyword}");
+        }
+        if last.starts_with("ERR ") {
+            return last;
+        }
+        // The kinds of line that came before the `OK`: `D`, `S KEYINFO`, `#`. Their values are
+        // volatile.
+        let mut kinds: Vec<String> = Vec::new();
+        for line in self.lines.iter().take(self.lines.len().saturating_sub(1)) {
+            let text = String::from_utf8_lossy(line);
+            let mut words = text.split(' ');
+            let kind = match words.next() {
+                Some("S") => format!("S {}", words.next().unwrap_or_default()),
+                Some(word) => word.to_owned(),
+                None => continue,
+            };
+            if kinds.last() != Some(&kind) {
+                kinds.push(kind);
+            }
+        }
+        kinds.push("OK".to_owned());
+        kinds.join(", ")
+    }
+
     fn class(&self) -> Class {
         let last = self.last();
         match last.strip_prefix("ERR ") {

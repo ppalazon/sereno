@@ -54,7 +54,7 @@ fn is_several_keygrips(case: &str) -> bool {
 }
 
 fn is_cache_nonce(case: &str) -> bool {
-    case == "PKSIGN some-cache-nonce"
+    case.starts_with("PKSIGN some-cache-nonce")
 }
 
 fn is_descriptor_command(case: &str) -> bool {
@@ -71,7 +71,7 @@ fn is_lower_case(case: &str) -> bool {
 
 /// The deviation list of the spec, the rows that apply to the extra and browser Sockets, each
 /// with the probes that show the Gate's refusal.
-const DEVIATIONS: &[Deviation] = &[
+pub const DEVIATIONS: &[Deviation] = &[
     Deviation {
         name: "KEYINFO --list, --ssh-list",
         sockets: RESTRICTED,
@@ -212,6 +212,15 @@ const COMMANDS: &[(&str, Expect, &[&str])] = &[
         "KEYINFO",
         Expect::Same,
         &["KEYINFO {grip}", "KEYINFO", "KEYINFO 0123"],
+    ),
+    (
+        "KEYINFO (listing)",
+        Expect::Deviates,
+        &[
+            "KEYINFO --list",
+            "KEYINFO --ssh-list",
+            "KEYINFO --list --with-ssh",
+        ],
     ),
     ("SIGKEY", Expect::Same, &["SIGKEY {grip}", "SIGKEY"]),
     ("SETKEY", Expect::Same, &["SETKEY {grip}", "SETKEY"]),
@@ -433,12 +442,22 @@ fn probes(grips: &[String]) -> Vec<Probe> {
     let mut out = Vec::new();
     for (_, expect, scripts) in COMMANDS {
         for script in *scripts {
-            let id = script
-                .rsplit(" ; ")
-                .next()
-                .unwrap()
+            // The last request names the case; the requests before it, when there are any, are
+            // part of the name: `PKSIGN` alone and `PKSIGN` after a key is selected are two
+            // cases with two answers.
+            let requests: Vec<_> = script.split(" ; ").collect();
+            let (subject, setup) = requests.split_last().unwrap();
+            let mut id = subject
                 .replace("{grip}", "<keygrip>")
-                .replace("{enc}", "<keygrip>");
+                .replace("{enc}", "<keygrip>")
+                .replace("{hash}", "<digest>");
+            if !setup.is_empty() {
+                let names: Vec<_> = setup
+                    .iter()
+                    .filter_map(|request| request.split(' ').next())
+                    .collect();
+                id = format!("{id} (after {})", names.join(", "));
+            }
             out.push((id, script.split(" ; ").map(&fill).collect(), *expect));
         }
     }

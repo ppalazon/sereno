@@ -9,7 +9,10 @@
 )]
 
 pub mod differential;
+pub mod isolation;
+pub mod matrix;
 pub mod restricted;
+pub mod ssh;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -162,6 +165,22 @@ impl TestHome {
 
     pub fn public_socket(&self) -> PathBuf {
         self.home.join("S.gpg-agent")
+    }
+
+    /// The path `gpgconf` reports for the Socket `kind` in this home.
+    pub fn socket_path(&self, kind: SocketKind) -> PathBuf {
+        let name = match kind {
+            SocketKind::OpenPgp => "agent-socket",
+            SocketKind::Extra => "agent-extra-socket",
+            SocketKind::Browser => "agent-browser-socket",
+            SocketKind::Ssh => "agent-ssh-socket",
+        };
+        let out = Command::new("gpgconf")
+            .env("GNUPGHOME", &self.home)
+            .args(["--list-dirs", name])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim_end().into()
     }
 
     /// `gpg` without `--no-autostart`: for preparing the home only.

@@ -12,13 +12,10 @@ mod common;
 use std::fs;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Arc;
-use std::time::Duration;
 
-use common::{
-    Launcher, RunningGate, TestHome, skipped, sockets_below, user_namespaces_available, wait_for,
-};
+use common::{Launcher, RunningGate, TestHome};
 use sereno_gate::{CommandPolicy, DisplayEnv, Error, SocketKind};
 
 fn socket_path(home: &TestHome, name: &str) -> PathBuf {
@@ -113,75 +110,15 @@ fn the_flag_is_documented_and_takes_no_value() {
 
 #[test]
 fn the_gate_program_listens_on_the_browser_socket_only_with_the_flag() {
-    let test = "the_gate_program_listens_on_the_browser_socket_only_with_the_flag";
-    if !user_namespaces_available() {
-        skipped(
-            test,
-            "this host refuses unprivileged user namespaces; the real sereno-gate program is NOT verified",
-        );
-        return;
-    }
-    for flagged in [false, true] {
-        let home = TestHome::empty();
-        let browser = browser_path(&home);
-        let mut command = Command::new(env!("CARGO_BIN_EXE_sereno-gate"));
-        command
-            .args(["--pinentry-program", "/bin/true"])
-            .args(["--pin-prompt-program", "/bin/true"])
-            .arg("--journal-socket")
-            .arg(home.dir.path().join("journal"))
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("GNUPGHOME", &home.home)
-            .env("XDG_RUNTIME_DIR", &home.runtime)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if flagged {
-            command.arg("--enable-browser-socket");
-        }
-        let mut child = command.spawn().unwrap();
-        let up = wait_for(Duration::from_secs(20), || {
-            UnixStream::connect(home.public_socket()).is_ok()
-        });
-        let offered = browser.exists();
-        let reachable = UnixStream::connect(&browser).is_ok();
-        let _ = child.kill();
-        let _ = child.wait();
-        assert!(up, "the Gate never listened");
-        assert_eq!(offered, flagged, "flag {flagged}");
-        assert_eq!(reachable, flagged, "flag {flagged}");
-    }
+    common::isolation::the_program_offers_the_socket_only_with_its_flag(
+        env!("CARGO_BIN_EXE_sereno-gate"),
+        SocketKind::Browser,
+    );
 }
 
 #[test]
 fn real_namespace_the_agent_gets_no_browser_socket_of_its_own() {
-    if !user_namespaces_available() {
-        skipped(
-            "real_namespace_the_agent_gets_no_browser_socket_of_its_own",
-            "this host refuses unprivileged user namespaces; the browser socket in real namespaces is NOT verified",
-        );
-        return;
-    }
-    let home = TestHome::empty();
-    let mut config = home.config();
-    config.browser_socket = true;
-    let gate = RunningGate::start(config, Launcher::Namespace).unwrap();
-    let mut client = gate.client_on(SocketKind::Browser);
-    assert!(client.line().unwrap().starts_with("OK "));
-    assert_eq!(client.command("GETINFO restricted"), ["OK"]);
-    assert_eq!(
-        sockets_below(home.dir.path()),
-        [
-            PathBuf::from("home/S.gpg-agent"),
-            PathBuf::from("home/S.gpg-agent.browser"),
-            gate.runtime_dir
-                .strip_prefix(home.dir.path())
-                .unwrap()
-                .join("control"),
-        ]
-    );
-    gate.stop();
+    common::isolation::the_agent_gets_no_socket_of_its_own(SocketKind::Browser);
 }
 
 #[test]
