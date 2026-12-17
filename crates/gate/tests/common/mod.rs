@@ -169,15 +169,9 @@ impl TestHome {
 
     /// The path `gpgconf` reports for the Socket `kind` in this home.
     pub fn socket_path(&self, kind: SocketKind) -> PathBuf {
-        let name = match kind {
-            SocketKind::OpenPgp => "agent-socket",
-            SocketKind::Extra => "agent-extra-socket",
-            SocketKind::Browser => "agent-browser-socket",
-            SocketKind::Ssh => "agent-ssh-socket",
-        };
         let out = Command::new("gpgconf")
             .env("GNUPGHOME", &self.home)
-            .args(["--list-dirs", name])
+            .args(["--list-dirs", kind.gpgconf_dir()])
             .output()
             .unwrap();
         String::from_utf8_lossy(&out.stdout).trim_end().into()
@@ -456,26 +450,9 @@ pub fn user_namespaces_available() -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// Whether a skipped test must fail instead: `SERENO_REQUIRE_SECURITY_TESTS=1`, for a release
-/// check that must not pass with nothing run.
-pub fn security_tests_required() -> bool {
-    std::env::var("SERENO_REQUIRE_SECURITY_TESTS").is_ok_and(|value| value == "1")
-}
-
-/// A visible skip: written straight to stderr, so the test harness does not capture it. Fails
-/// the test when [`security_tests_required`].
-pub fn skipped(test: &str, why: &str) {
-    skipped_unless(security_tests_required(), test, why);
-}
-
-/// [`skipped`] with the requirement given, so it can be tried without the environment.
-pub fn skipped_unless(required: bool, test: &str, why: &str) {
-    let _ = writeln!(std::io::stderr(), "\nSKIPPED: {test}: {why}");
-    assert!(
-        !required,
-        "SERENO_REQUIRE_SECURITY_TESTS=1 turns the skip of {test} into a failure: {why}"
-    );
-}
+// The visible skip is shared with the pinentry crate's tests, which include the file by path.
+mod skip;
+pub(crate) use skip::{security_tests_required, skipped, skipped_unless};
 
 /// Names of every Unix socket below `root`, as paths relative to it.
 pub fn sockets_below(root: &Path) -> Vec<PathBuf> {

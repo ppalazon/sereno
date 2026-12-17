@@ -2,17 +2,17 @@
 //!
 //! The Requester is the nearest ancestor of the connecting process that is neither a `GnuPG`
 //! client (`gpg`, `gpg-connect-agent`, ...) nor a forwarder (`git`, which starts one `gpg` per
-//! signature for its parent; `ssh`, `scp`, `sftp`, `ssh-add` and `ssh-keygen`, each run of which is
-//! a new process); a connecting process that is neither is its own Requester. A
-//! forwarder lives for one command, so a session on it would end with it: the program that started
-//! it is asked for and holds the Access Session, and the forwarder stays in the displayed chain.
+//! signature for its parent; `ssh`, `scp`, `sftp`, `ssh-add` and `ssh-keygen`, each run of which
+//! is a new process); a connecting process that is neither is its own Requester. A forwarder
+//! lives for one command, so a session on it would end with it: the program that started it is
+//! asked for and holds the Access Session, and the forwarder stays in the displayed chain.
 //! Everything comes from `SO_PEERCRED` and `/proc`, never from what the client says.
 //!
 //! A forwarder is recognised by the resolved path of its executable, in a system directory, and
 //! never by its process name: any program can rename itself (`prctl(PR_SET_NAME)`) or run from a
-//! copy named `git` or `ssh`, and would then make its parent the Requester. A forwarder at another path, or one
-//! whose executable cannot be read, is an ordinary program and is its own Requester; the cost is
-//! one more PIN prompt, never less protection.
+//! copy named `git` or `ssh`, and would then make its parent the Requester. A forwarder at another
+//! path, or one whose executable cannot be read, is an ordinary program and is its own Requester;
+//! the cost is one more PIN prompt, never less protection.
 //!
 //! A Requester is identified by its PID, its start time and its executable path. The start time
 //! makes a recycled PID a different Requester. The executable path is unreadable for
@@ -58,28 +58,21 @@ const GNUPG_CLIENTS: &[&str] = &[
 /// Programs that use the agent for the program that started them, once per command: `git` starts
 /// one `gpg` per signature, and every `ssh` run is a new process. Matched by the resolved path of
 /// the executable, never by name. They are shown in the chain but are never the Requester.
-const FORWARDERS: &[&str] = &[
-    "/usr/bin/git",
-    "/bin/git",
-    "/usr/local/bin/git",
-    "/usr/lib/git-core/git",
-    "/usr/libexec/git-core/git",
-    "/usr/bin/ssh",
-    "/bin/ssh",
-    "/usr/local/bin/ssh",
-    "/usr/bin/scp",
-    "/bin/scp",
-    "/usr/local/bin/scp",
-    "/usr/bin/sftp",
-    "/bin/sftp",
-    "/usr/local/bin/sftp",
-    "/usr/bin/ssh-add",
-    "/bin/ssh-add",
-    "/usr/local/bin/ssh-add",
-    "/usr/bin/ssh-keygen",
-    "/bin/ssh-keygen",
-    "/usr/local/bin/ssh-keygen",
-];
+const FORWARDER_NAMES: &[&str] = &["git", "ssh", "scp", "sftp", "ssh-add", "ssh-keygen"];
+
+/// The system directories a forwarder runs from.
+const FORWARDER_DIRS: &[&str] = &["/usr/bin", "/bin", "/usr/local/bin"];
+
+/// `git` also runs from the directories of its own helper programs.
+const GIT_CORE_PATHS: &[&str] = &["/usr/lib/git-core/git", "/usr/libexec/git-core/git"];
+
+/// Whether `path`, an executable path, is one of the forwarders.
+fn is_forwarder_path(path: &str) -> bool {
+    GIT_CORE_PATHS.contains(&path)
+        || path.rsplit_once('/').is_some_and(|(dir, name)| {
+            FORWARDER_DIRS.contains(&dir) && FORWARDER_NAMES.contains(&name)
+        })
+}
 
 /// The suffix the kernel adds to the path of an executable that was removed or replaced.
 const DELETED_SUFFIX: &str = " (deleted)";
@@ -213,7 +206,7 @@ impl Process {
     fn is_forwarder(&self) -> bool {
         self.exe.as_deref().is_some_and(|path| {
             let path = path.to_string_lossy();
-            FORWARDERS.contains(&path.strip_suffix(DELETED_SUFFIX).unwrap_or(&path))
+            is_forwarder_path(path.strip_suffix(DELETED_SUFFIX).unwrap_or(&path))
         })
     }
 

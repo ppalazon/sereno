@@ -20,7 +20,9 @@ use sereno_assuan::{
     AgentClient, Error, ErrorCode, Line, LineReader, LineWriter, Outcome, ParseError, Source,
 };
 
-use crate::policy::{Command, SessionPolicy, SshRequest, SshSessionPolicy, SshVerdict, Verdict};
+use crate::policy::{
+    Command, SessionPolicy, SshFrameFault, SshRequest, SshSessionPolicy, SshVerdict, Verdict,
+};
 use crate::ssh;
 
 const SOURCE: Source = Source::GPG_AGENT;
@@ -150,9 +152,22 @@ pub(crate) fn run_ssh(
     let mut peer_out = peer;
     let mut frame = Vec::new();
     let mut reply = Vec::new();
-    while ssh::read_frame(&mut peer_in, ssh::MAX_REQUEST, &mut frame)? {
+    loop {
+        match ssh::read_frame(&mut peer_in, ssh::MAX_REQUEST, &mut frame) {
+            Ok(true) => {}
+            Ok(false) => return Ok(()),
+            Err(error) => {
+                match error {
+                    ssh::FrameError::Oversize(_) => policy.refused(SshFrameFault::Oversize),
+                    ssh::FrameError::Truncated => policy.refused(SshFrameFault::Truncated),
+                    ssh::FrameError::Io(_) => {}
+                }
+                return Err(error.into());
+            }
+        }
         // A frame without a type is no request.
         let Some((&kind, body)) = frame.split_first() else {
+            policy.refused(SshFrameFault::Empty);
             ssh::write_frame(&mut peer_out, &[ssh::FAILURE])?;
             continue;
         };
@@ -169,7 +184,6 @@ pub(crate) fn run_ssh(
             SshVerdict::Failure => ssh::write_frame(&mut peer_out, &[ssh::FAILURE])?,
         }
     }
-    Ok(())
 }
 
 /// The agent's final line, held until the policy has seen it.

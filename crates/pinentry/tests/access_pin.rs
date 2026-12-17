@@ -31,11 +31,16 @@ use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+// The one definition of a visible skip, shared with the Gate's tests.
+#[path = "../../gate/tests/common/skip.rs"]
+mod skip;
+
 use sereno_dialog::testing::Xvfb;
 use sereno_gate::{
     AccessConfig, AccessControl, Audit, CommandPolicy, DisplayEnv, Error, Gate, GateConfig,
     HelperPrompter, Journal, Keygrip, ManualClock, SocketKind, UnisolatedLauncher,
 };
+use skip::skipped;
 
 const PINENTRY: &str = env!("CARGO_BIN_EXE_sereno-pinentry");
 const PIN_PROMPT: &str = env!("CARGO_BIN_EXE_sereno-pin-prompt");
@@ -722,18 +727,33 @@ fn ssh_blobs(path: &Path) -> Vec<Vec<u8>> {
 }
 
 /// The ssh fingerprint of `blob` as OpenSSH writes it: `SHA256:` and the unpadded base64 of the
-/// SHA-256 of the blob. Computed by `openssl`, not by the Gate's code.
+/// SHA-256 of the blob. Computed by `openssl` and `base64`, not by the Gate's code. A caller
+/// checks first that both start ([`fingerprint_tools_start`]); a program that then fails panics
+/// with its name, never with an empty fingerprint.
 fn ssh_fingerprint(blob: &[u8]) -> String {
-    let mut child = Command::new("sh")
-        .args(["-c", "openssl dgst -sha256 -binary | base64 -w0 | tr -d ="])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(blob).unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(out.status.success());
-    format!("SHA256:{}", String::from_utf8(out.stdout).unwrap())
+    fn through(program: &str, args: &[&str], input: &[u8]) -> Vec<u8> {
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|e| panic!("cannot run {program}: {e}"));
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{program} failed: {}", out.status);
+        out.stdout
+    }
+    let digest = through("openssl", &["dgst", "-sha256", "-binary"], blob);
+    let encoded = through("base64", &["-w0"], &digest);
+    format!(
+        "SHA256:{}",
+        String::from_utf8(encoded).unwrap().trim_end_matches('=')
+    )
+}
+
+/// Whether the programs [`ssh_fingerprint`] runs start on this host.
+fn fingerprint_tools_start() -> bool {
+    ["openssl", "base64"].iter().all(|tool| tool_starts(tool))
 }
 
 /// An ssh sign request for the key `blob`: `OK` for a signature, `FAILURE` for the refusal.
@@ -1951,6 +1971,13 @@ fn a_blob_that_is_not_an_ssh_key_opens_no_dialog_and_unlocks_nothing() {
 
 #[test]
 fn a_key_that_is_not_in_the_openpgp_keyring_shows_its_ssh_fingerprint_and_comment() {
+    if !fingerprint_tools_start() {
+        skipped(
+            "a_key_that_is_not_in_the_openpgp_keyring_shows_its_ssh_fingerprint_and_comment",
+            "openssl or base64 is not available",
+        );
+        return;
+    }
     let env = Env::start_with_ssh();
     let k1 = env.keys[0].primary.clone();
     let ssh = env.socket(SocketKind::Ssh).to_path_buf();
@@ -1989,16 +2016,6 @@ fn a_key_that_is_in_the_openpgp_keyring_shows_its_openpgp_user_id_and_fingerprin
     );
     assert!(!dialogs[0].contains("Fingerprint: SHA256:"), "{dialogs:?}");
     assert!(!dialogs[0].contains("Unavailable"), "{dialogs:?}");
-}
-
-/// A visible skip: written straight to stderr, so the test harness does not capture it.
-/// `SERENO_REQUIRE_SECURITY_TESTS=1` turns it into a failure.
-fn skipped(test: &str, why: &str) {
-    let _ = writeln!(std::io::stderr(), "\nSKIPPED: {test}: {why}");
-    assert!(
-        std::env::var("SERENO_REQUIRE_SECURITY_TESTS").map_or(true, |value| value != "1"),
-        "SERENO_REQUIRE_SECURITY_TESTS=1 turns the skip of {test} into a failure: {why}"
-    );
 }
 
 /// The `sshd` program, if the host has one.
@@ -2383,7 +2400,18 @@ fn stderr_of(out: &std::process::Output) -> String {
 fn real_ssh_add_ssh_git_push_and_git_commit_ask_for_the_pin_per_socket_as_the_program_that_ran_them()
  {
     let test = "real_ssh_add_ssh_git_push_and_git_commit_ask_for_the_pin_per_socket_as_the_program_that_ran_them";
-    let Some(sshd) = real_clients(test, &["ssh", "ssh-add", "ssh-keygen", "git", "gpg"]) else {
+    let Some(sshd) = real_clients(
+        test,
+        &[
+            "ssh",
+            "ssh-add",
+            "ssh-keygen",
+            "git",
+            "gpg",
+            "openssl",
+            "base64",
+        ],
+    ) else {
         return;
     };
     let env = Env::start_with_ssh();

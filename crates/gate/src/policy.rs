@@ -43,6 +43,18 @@ pub struct SshRequest<'a> {
     pub body: &'a [u8],
 }
 
+/// A frame on the ssh Socket the relay refused before there was a request to decide on. The
+/// agent saw none of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SshFrameFault {
+    /// The frame has no message type. The relay answers `SSH_AGENT_FAILURE`.
+    Empty,
+    /// The announced length is over the limit. The relay closes the connection.
+    Oversize,
+    /// The stream ended in the middle of the frame. The relay closes the connection.
+    Truncated,
+}
+
 /// What the relay does with an ssh request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SshVerdict {
@@ -114,6 +126,9 @@ pub trait SshSessionPolicy: Send {
     /// Decides what happens to `request`. Called in the order the peer sent them, and only for
     /// whole frames that have a type.
     fn check(&mut self, request: &SshRequest<'_>) -> SshVerdict;
+
+    /// The relay refused a frame by itself, so [`check`](Self::check) never saw it.
+    fn refused(&mut self, _fault: SshFrameFault) {}
 
     /// The agent's whole answer to a `request` the policy forwarded: the message type and the
     /// message. Called before the peer gets it, so whatever the policy records is in place by the

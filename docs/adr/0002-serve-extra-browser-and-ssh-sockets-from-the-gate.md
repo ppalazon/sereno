@@ -1,6 +1,6 @@
-# Serve the extra, browser and ssh sockets from the Gate against the standard agent socket
+# Serve the extra, browser and ssh sockets from the Gate
 
-The **Gate** offers the extra, browser and ssh **Sockets** itself and relays every one of them to the agent's standard socket. For extra and browser it applies the restrictions of the agent's restricted mode in its own command policy. For ssh it parses the ssh-agent protocol, forwards only list and sign requests, and signs only with keys the agent lists as ssh keys. The agent's own extra, browser and ssh sockets are never exposed. One cache, one **Access PIN** record and one **Lockout** cover every **Socket**.
+The **Gate** offers the extra, browser and ssh **Sockets** itself. The extra and browser **Sockets** relay to the agent's standard socket, and the Gate applies the restrictions of the agent's restricted mode in its own command policy. The ssh **Socket** relays to the agent's own ssh socket, a second socket that the agent receives as a named inherited one (`LISTEN_FDS=2`, `LISTEN_FDNAMES=std:ssh`) and that only the Gate reaches. The Gate parses the ssh-agent protocol, forwards only list and sign requests, and signs only with keys the agent lists as ssh keys. The agent's own extra and browser sockets are never exposed, and no client reaches its ssh socket except through the Gate. The agent runs with `--default-cache-ttl-ssh` and `--max-cache-ttl-ssh` set to the Gate's cache lifetime, so its ssh handler does not age the shared cache sooner than the **Access PIN**. One cache, one **Access PIN** record and one **Lockout** cover every **Socket**.
 
 ## Considered Options
 

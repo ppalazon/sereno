@@ -185,10 +185,9 @@ pub const PASTE_NOTICE: u8 = 3;
 
 /// The endpoint through which a client reached the Gate. Every connection carries one from accept
 /// to the audit journal: an Access Session, the dialogs and the journal all distinguish them.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SocketKind {
     /// The `OpenPGP` socket: a program on this machine speaking to the agent.
-    #[default]
     OpenPgp,
     /// The extra socket, offered for a remote site.
     Extra,
@@ -218,6 +217,28 @@ impl SocketKind {
             .find(|kind| kind.as_str() == text)
     }
 
+    /// The name `gpgconf --list-dirs` gives the directory entry of the Socket's path.
+    #[must_use]
+    pub const fn gpgconf_dir(self) -> &'static str {
+        match self {
+            Self::OpenPgp => "agent-socket",
+            Self::Extra => "agent-extra-socket",
+            Self::Browser => "agent-browser-socket",
+            Self::Ssh => "agent-ssh-socket",
+        }
+    }
+
+    /// The Socket as the journal's text names it: the browser Socket is the `web browser`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::OpenPgp => "openpgp",
+            Self::Extra => "extra",
+            Self::Browser => "web browser",
+            Self::Ssh => "ssh",
+        }
+    }
+
     /// The Socket in the words a dialog uses: where the request comes from.
     #[must_use]
     pub const fn describe(self) -> &'static str {
@@ -231,7 +252,7 @@ impl SocketKind {
 }
 
 /// Nonsecret information resolved by the Gate for one in-flight request.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DialogContext {
     pub requester: String,
     pub weak: bool,

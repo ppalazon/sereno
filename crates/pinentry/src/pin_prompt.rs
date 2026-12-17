@@ -22,7 +22,7 @@ use sereno_dialog::{Answer, Field, Form, InfoKind, PromptError, PromptProvider, 
 /// What the Gate tells the helper. All of it is shown to the user and none of it decides anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Arguments {
-    /// `sign` or `decrypt`.
+    /// `sign`, `decrypt` or `authenticate`.
     pub operation: String,
     /// The Socket the request came through.
     pub socket: SocketKind,

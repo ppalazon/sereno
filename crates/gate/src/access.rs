@@ -10,9 +10,10 @@
 //!    in locked memory, the keys it covers and the unlock time. The Requester that triggered the
 //!    prompt gets an **Access Session** on that record, for the Socket it connected to.
 //! 3. While the record lives, another Requester, or the same one through another Socket, must
-//!    enter the PIN before its `PKSIGN` or `PKDECRYPT` reaches the agent. A helper process shows the prompt and sends each typed PIN
-//!    over a pipe; the comparison happens here, and the helper gets only a verdict back: accepted,
-//!    wrong with the attempts left (the same window stays open for another try), or locked out.
+//!    enter the PIN before its `PKSIGN` or `PKDECRYPT` reaches the agent. A helper process shows
+//!    the prompt and sends each typed PIN over a pipe; the comparison happens here, and the helper
+//!    gets only a verdict back: accepted, wrong with the attempts left (the same window stays open
+//!    for another try), or locked out.
 //! 4. If the agent answers `ERR` (wrong passphrase, cancel), the pending PIN is discarded.
 //! 5. A record ends with the Cached Key: `cache_ttl` after the unlock.
 //!

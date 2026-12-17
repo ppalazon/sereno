@@ -18,7 +18,9 @@ fn context() -> sereno_control::DialogContext {
         uid: "Alice <alice@example.org>".into(),
         fingerprint: "ABCDEF0123456789".into(),
         cache: "42 s left".into(),
-        ..sereno_control::DialogContext::default()
+        socket: sereno_control::SocketKind::OpenPgp,
+        weak: false,
+        description: String::new(),
     }
 }
 struct Sink;

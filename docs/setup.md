@@ -288,6 +288,7 @@ Your keys and `GNUPGHOME` are not touched at any step.
 - X11 only. Any X11 client can capture the screen (and so copy a displayed Verification Phrase). A keyboard grab does not stop `XRecord`, XInput2 raw events or `XQueryKeymap` polling.
 - The Requester is identified from the process table. When `/proc/<pid>/exe` is unreadable, the process name stands in for it. When the parent chain is broken, the connecting process stands in, and the dialog warns that the identity is weaker.
 - `git` is never the Requester: the program that started it is. Two programs that both run `git` are two Requesters. The Gate recognises `git` only by the path of its executable (`/usr/bin/git`, `/bin/git`, `/usr/local/bin/git` and the `git-core` directories). A `git` installed elsewhere is its own Requester, so every commit asks for the Access PIN.
+- The same holds for `ssh`, `scp`, `sftp`, `ssh-add` and `ssh-keygen`: the Gate recognises them only at `/usr/bin`, `/bin` and `/usr/local/bin`. An `ssh` installed elsewhere is its own Requester, so every connection asks for the Access PIN.
 - Restarting the Gate empties the cache and discards the Access PIN. The Passphrase is needed again.
 - The agent runs without a smart card daemon and without the loopback pinentry, so `gpg --pinentry-mode loopback` fails through the Gate. Smart cards are not supported.
 - The extra, browser and ssh Sockets exist only with their flag. Until you pass it, nothing listens on that path, and a client of it fails.

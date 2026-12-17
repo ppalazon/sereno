@@ -82,8 +82,8 @@ use crate::audit::{Audit, AuditEvent, Blocked, NoAudit};
 use crate::display::{DisplayEnv, DisplayError};
 use crate::fingerprint::ssh_fingerprint;
 use crate::policy::{
-    Command, Peer, PeerCred, Policy, SessionPolicy, SshRequest, SshSessionPolicy, SshVerdict,
-    Verdict,
+    Command, Peer, PeerCred, Policy, SessionPolicy, SshFrameFault, SshRequest, SshSessionPolicy,
+    SshVerdict, Verdict,
 };
 use crate::requester::Requester;
 use crate::ssh;
@@ -438,6 +438,21 @@ impl SshSessionPolicy for SshSession {
             (ssh::SIGN_REQUEST, body) => self.sign(body).unwrap_or_else(|| self.refuse(request)),
             _ => self.refuse(request),
         }
+    }
+
+    fn refused(&mut self, fault: SshFrameFault) {
+        let (what, action) = match fault {
+            SshFrameFault::Empty => ("empty frame", Blocked::SshFailure),
+            SshFrameFault::Oversize => ("oversize frame", Blocked::Closed),
+            SshFrameFault::Truncated => ("truncated frame", Blocked::Closed),
+        };
+        self.policy.audit.record(&AuditEvent::Blocked {
+            requester: self.requester.to_string(),
+            socket: self.socket,
+            command: format!("ssh-agent {what}"),
+            option: None,
+            action,
+        });
     }
 
     fn completed(&mut self, request: &SshRequest<'_>, reply: &[u8]) {

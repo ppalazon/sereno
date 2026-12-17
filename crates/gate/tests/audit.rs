@@ -201,9 +201,38 @@ fn an_entry_names_the_browser_socket() {
     let entry = journald.entry();
     assert_eq!(entry["SERENO_SOCKET"], "browser");
     assert!(
-        entry["MESSAGE"].contains("on the browser socket"),
+        entry["MESSAGE"].contains("on the web browser socket"),
         "{entry:?}"
     );
+}
+
+#[test]
+fn an_ssh_sign_reads_authenticate_ssh_in_the_text_and_keeps_its_machine_field() {
+    let journald = FakeJournald::start();
+    let journal = journald.journal();
+    journal.record(&AuditEvent::Allowed {
+        requester: "ssh (pid 7)".to_owned(),
+        socket: SocketKind::Ssh,
+        operation: GatedOperation::Authenticate,
+        keygrip: Some(grip()),
+    });
+    journal.record(&AuditEvent::Denied {
+        requester: "ssh (pid 7)".to_owned(),
+        socket: SocketKind::Ssh,
+        operation: GatedOperation::Authenticate,
+        keygrip: Some(grip()),
+        code: forbidden(),
+        reason: None,
+    });
+    for kind in ["allowed", "denied"] {
+        let entry = journald.entry();
+        assert_eq!(entry["SERENO_EVENT"], kind);
+        assert_eq!(entry["SERENO_OPERATION"], "authenticate", "{kind}");
+        assert!(
+            entry["MESSAGE"].contains(&format!("{kind} authenticate (ssh) with key")),
+            "{kind}: {entry:?}"
+        );
+    }
 }
 
 #[test]

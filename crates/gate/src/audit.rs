@@ -49,6 +49,8 @@ pub enum Blocked {
     Dropped,
     /// The client got `SSH_AGENT_FAILURE`, the ssh-agent protocol's one refusal.
     SshFailure,
+    /// The Gate closed the connection: what the client sent was not a whole, acceptable frame.
+    Closed,
 }
 
 /// A decision of the Gate.
@@ -156,7 +158,7 @@ impl AuditEvent {
         ];
         let on = self.socket().map_or_else(String::new, |socket| {
             fields.push(("SERENO_SOCKET", socket.as_str().to_owned()));
-            format!(" on the {} socket", socket.as_str())
+            format!(" on the {} socket", socket.label())
         });
         let mut add = |name: &'static str, value: &str| fields.push((name, safe(value)));
         let message;
@@ -169,7 +171,7 @@ impl AuditEvent {
             } => {
                 message = format!(
                     "allowed {} with key {} for {requester}{on}",
-                    operation.as_str(),
+                    operation.describe(),
                     key_text(keygrip.as_ref()),
                 );
                 add("SERENO_REQUESTER", requester);
@@ -187,7 +189,7 @@ impl AuditEvent {
                 let why = reason.clone().unwrap_or_else(|| code.description());
                 message = format!(
                     "denied {} with key {} for {requester}{on}: {why}",
-                    operation.as_str(),
+                    operation.describe(),
                     key_text(keygrip.as_ref()),
                 );
                 add("SERENO_REQUESTER", requester);
@@ -209,6 +211,7 @@ impl AuditEvent {
                 let result = match action {
                     Blocked::Refused(_) | Blocked::SshFailure => "refused",
                     Blocked::Dropped => "dropped",
+                    Blocked::Closed => "closed",
                 };
                 message = format!("blocked {target} from {requester}{on}: {result}");
                 add("SERENO_REQUESTER", requester);

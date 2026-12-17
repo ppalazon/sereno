@@ -220,14 +220,8 @@ impl GateConfig {
 
     /// Where clients look for the Socket `kind`: `GnuPG`'s own answer for this home.
     pub(crate) fn socket_path(&self, kind: SocketKind) -> Result<PathBuf, Error> {
-        let name = match kind {
-            SocketKind::OpenPgp => "agent-socket",
-            SocketKind::Extra => "agent-extra-socket",
-            SocketKind::Browser => "agent-browser-socket",
-            SocketKind::Ssh => "agent-ssh-socket",
-        };
         let mut command = Command::new("gpgconf");
-        command.args(["--list-dirs", name]);
+        command.args(["--list-dirs", kind.gpgconf_dir()]);
         if let Some(home) = self.effective_gnupg_home() {
             command.env("GNUPGHOME", home);
         }
@@ -242,7 +236,10 @@ impl GateConfig {
         if path.is_absolute() {
             Ok(path)
         } else {
-            Err(Error::Gpgconf(format!("unexpected {name} answer {text:?}")))
+            Err(Error::Gpgconf(format!(
+                "unexpected {} answer {text:?}",
+                kind.gpgconf_dir()
+            )))
         }
     }
 

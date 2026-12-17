@@ -745,3 +745,89 @@ fn a_refused_ssh_request_is_journaled_with_its_socket_and_a_listing_is_not() {
     );
     gate.stop();
 }
+
+/// Connects to a Gate on the ssh Socket whose policy journals into `audit`.
+fn gate_with_audit(home: &TestHome, audit: &Arc<Recording>) -> (RunningGate, UnixStream) {
+    let policy = CommandPolicy::new(DisplayEnv::from_process_env())
+        .with_audit(Arc::<Recording>::clone(audit));
+    let gate =
+        RunningGate::start_with(with_ssh(home), Launcher::Unisolated, Arc::new(policy)).unwrap();
+    let stream = UnixStream::connect(gate.socket(SocketKind::Ssh).unwrap()).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    (gate, stream)
+}
+
+/// The command and action of the journaled refusals, once there are `count` of them.
+fn refusals(audit: &Recording, count: usize) -> Vec<(String, Blocked)> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let found: Vec<_> = audit
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                AuditEvent::Blocked {
+                    socket: SocketKind::Ssh,
+                    command,
+                    action,
+                    ..
+                } => Some((command.clone(), *action)),
+                _ => None,
+            })
+            .collect();
+        if found.len() >= count || std::time::Instant::now() > deadline {
+            return found;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn an_empty_ssh_frame_is_answered_with_the_failure_and_journaled() {
+    let home = TestHome::empty();
+    let audit = Arc::new(Recording::default());
+    let (gate, mut stream) = gate_with_audit(&home, &audit);
+    stream.write_all(&[0, 0, 0, 0]).unwrap();
+    assert_eq!(read_reply(&mut stream), [SSH_AGENT_FAILURE]);
+    assert_eq!(
+        refusals(&audit, 1),
+        [("ssh-agent empty frame".to_owned(), Blocked::SshFailure)]
+    );
+    // The connection is still usable.
+    stream
+        .write_all(&[0, 0, 0, 1, SSH_REQUEST_IDENTITIES])
+        .unwrap();
+    assert_eq!(
+        read_reply(&mut stream).first(),
+        Some(&SSH_IDENTITIES_ANSWER)
+    );
+    gate.stop();
+}
+
+#[test]
+fn an_oversize_or_truncated_ssh_frame_is_journaled_as_blocked_and_closes_the_connection() {
+    let home = TestHome::empty();
+    let audit = Arc::new(Recording::default());
+    let (gate, mut oversize) = gate_with_audit(&home, &audit);
+    oversize.write_all(&[0x7f, 0xff, 0xff, 0xff]).unwrap();
+    let mut rest = Vec::new();
+    oversize.read_to_end(&mut rest).unwrap();
+    assert!(rest.is_empty(), "no reply to an oversize frame");
+    assert_eq!(
+        refusals(&audit, 1),
+        [("ssh-agent oversize frame".to_owned(), Blocked::Closed)]
+    );
+
+    // The announced length is 10, only 3 bytes follow.
+    let mut truncated = UnixStream::connect(gate.socket(SocketKind::Ssh).unwrap()).unwrap();
+    truncated.write_all(&[0, 0, 0, 10, 11, 0, 0]).unwrap();
+    truncated.shutdown(std::net::Shutdown::Write).unwrap();
+    assert_eq!(
+        refusals(&audit, 2).get(1),
+        Some(&("ssh-agent truncated frame".to_owned(), Blocked::Closed))
+    );
+    gate.stop();
+}

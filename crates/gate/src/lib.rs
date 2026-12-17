@@ -72,8 +72,8 @@ pub use notify::{NoNotifier, Notification, Notifier, NotifySend, escape_markup};
 #[doc(hidden)]
 pub use policy::AllowAll;
 pub use policy::{
-    Command, Peer, PeerCred, Policy, SessionPolicy, SshRequest, SshSessionPolicy, SshVerdict,
-    Verdict,
+    Command, Peer, PeerCred, Policy, SessionPolicy, SshFrameFault, SshRequest, SshSessionPolicy,
+    SshVerdict, Verdict,
 };
 pub use prompter::HelperPrompter;
 pub use requester::{Executable, ProcFs, ProcessInfo, Requester, RequesterId};

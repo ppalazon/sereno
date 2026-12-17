@@ -28,11 +28,16 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+// The one definition of a visible skip, shared with the Gate's tests.
+#[path = "../../gate/tests/common/skip.rs"]
+mod skip;
+
 use sereno_dialog::testing::{X, Xvfb};
 use sereno_gate::{
     AccessConfig, AccessControl, CommandPolicy, DisplayEnv, Error, Gate, GateConfig,
     HelperPrompter, Journal, SystemClock, UnisolatedLauncher,
 };
+use skip::skipped;
 
 const PINENTRY: &str = env!("CARGO_BIN_EXE_sereno-pinentry");
 const PIN_PROMPT: &str = env!("CARGO_BIN_EXE_sereno-pin-prompt");
@@ -445,16 +450,6 @@ fn user_namespaces_available() -> bool {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
-}
-
-/// A visible skip: written straight to stderr, so the test harness does not capture it.
-/// `SERENO_REQUIRE_SECURITY_TESTS=1` turns it into a failure.
-fn skipped(test: &str, why: &str) {
-    let _ = writeln!(std::io::stderr(), "\nSKIPPED: {test}: {why}");
-    assert!(
-        std::env::var("SERENO_REQUIRE_SECURITY_TESTS").map_or(true, |value| value != "1"),
-        "SERENO_REQUIRE_SECURITY_TESTS=1 turns the skip of {test} into a failure: {why}"
-    );
 }
 
 fn text(out: &Output) -> String {
