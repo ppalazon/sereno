@@ -104,6 +104,16 @@ impl TestHome {
 
     /// A home with a signing key and encryption subkey protected by `passphrase`.
     pub fn with_key_protected(passphrase: &str) -> Self {
+        Self::generated(passphrase, "default", "default")
+    }
+
+    /// A home with one unprotected RSA signing key and no subkey. An ssh client can ask for the
+    /// SHA-2 signature flags of a key like this one: an ed25519 key has no use for them.
+    pub fn with_rsa_signing_key() -> Self {
+        Self::generated("", "rsa2048", "sign")
+    }
+
+    fn generated(passphrase: &str, algorithm: &str, usage: &str) -> Self {
         let this = Self::empty();
         let out = this
             .gpg_raw(&[
@@ -114,8 +124,8 @@ impl TestHome {
                 passphrase,
                 "--quick-generate-key",
                 "Gate Test <gate@example.org>",
-                "default",
-                "default",
+                algorithm,
+                usage,
                 "never",
             ])
             .output()

@@ -148,20 +148,22 @@ pub(crate) fn run_ssh(
     let mut agent_out = agent;
     let mut peer_in = BufReader::new(peer.try_clone()?);
     let mut peer_out = peer;
-    let mut request = Vec::new();
+    let mut frame = Vec::new();
     let mut reply = Vec::new();
-    while ssh::read_frame(&mut peer_in, ssh::MAX_REQUEST, &mut request)? {
-        let verdict = match request.split_first() {
-            Some((&kind, body)) => policy.check(&SshRequest { kind, body }),
-            // A frame without a type is no request.
-            None => SshVerdict::Failure,
+    while ssh::read_frame(&mut peer_in, ssh::MAX_REQUEST, &mut frame)? {
+        // A frame without a type is no request.
+        let Some((&kind, body)) = frame.split_first() else {
+            ssh::write_frame(&mut peer_out, &[ssh::FAILURE])?;
+            continue;
         };
-        match verdict {
+        let request = SshRequest { kind, body };
+        match policy.check(&request) {
             SshVerdict::Forward => {
-                ssh::write_frame(&mut agent_out, &request)?;
+                ssh::write_frame(&mut agent_out, &frame)?;
                 if !ssh::read_frame(&mut agent_in, ssh::MAX_REPLY, &mut reply)? {
                     return Err(io::ErrorKind::UnexpectedEof.into());
                 }
+                policy.completed(&request, &reply);
                 ssh::write_frame(&mut peer_out, &reply)?;
             }
             SshVerdict::Failure => ssh::write_frame(&mut peer_out, &[ssh::FAILURE])?,

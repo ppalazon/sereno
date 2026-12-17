@@ -60,7 +60,7 @@ pub enum AuditEvent {
         requester: String,
         /// Through which Socket.
         socket: SocketKind,
-        /// Sign or decrypt.
+        /// Sign, decrypt or authenticate.
         operation: GatedOperation,
         /// The key, if the client selected one.
         keygrip: Option<Keygrip>,
@@ -71,7 +71,7 @@ pub enum AuditEvent {
         requester: String,
         /// Through which Socket.
         socket: SocketKind,
-        /// Sign or decrypt.
+        /// Sign, decrypt or authenticate.
         operation: GatedOperation,
         /// The key, if the client selected one.
         keygrip: Option<Keygrip>,

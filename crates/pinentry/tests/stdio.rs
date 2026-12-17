@@ -500,6 +500,33 @@ fn the_dialog_has_two_fields_and_the_pin_reaches_the_control_socket() {
 }
 
 #[test]
+fn an_ssh_unlock_ties_the_pin_to_the_keygrip_the_agent_names_with_s() {
+    // The agent starts the pinentry for an ssh signature with `SETKEYINFO s/<keygrip>`, where it
+    // writes `n/<keygrip>` for the OpenPGP socket.
+    let gate = FakeGate::start(sereno_control::Reply::Accepted);
+    let input = format!("SETKEYINFO s/{GRIP}\nSETDESC Please enter the passphrase\nGETPIN\nBYE\n");
+    let run = with_control(&gate.socket(), "secrets my-passphrase 0427\n", &input);
+
+    assert_eq!(run.lines()[3], "D my-passphrase", "{}", run.stdout);
+    assert_eq!(
+        run.stdout.matches("0427").count(),
+        0,
+        "the PIN is not for the agent"
+    );
+    let pending = gate.thread.join().unwrap().expect("the Gate got a frame");
+    assert_eq!(
+        pending.keygrip.as_str(),
+        GRIP,
+        "tied to the agent's keygrip"
+    );
+    assert_eq!(pending.pin.as_bytes(), b"0427");
+    // The same dialog as for `n/`: the passphrase and the PIN together.
+    assert!(run.log.contains("kind: Passphrase"), "{}", run.log);
+    assert!(run.log.contains("kind: AccessPin"), "{}", run.log);
+    assert!(run.log.contains(&format!("keygrip {GRIP}")), "{}", run.log);
+}
+
+#[test]
 fn a_pasted_passphrase_is_reported_to_the_gate_as_a_fact_without_the_text() {
     let gate = FakeGate::start(sereno_control::Reply::Accepted);
     let input = format!("SETKEYINFO n/{GRIP}\nGETPIN\nBYE\n");

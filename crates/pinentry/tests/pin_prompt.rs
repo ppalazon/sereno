@@ -176,6 +176,26 @@ fn the_pin_goes_to_standard_output_and_nothing_else() {
 }
 
 #[test]
+fn an_ssh_authentication_is_never_called_a_signature_in_the_dialog() {
+    let mut args = arguments();
+    args[1] = "authenticate";
+    args[3] = "ssh";
+    let (out, log) = scripted("secret 4321\n", "accepted\n", &args);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, b"4321\n");
+    assert!(
+        log.contains("authenticate (ssh) with the key with keygrip"),
+        "{log}"
+    );
+    assert!(!log.contains("sign with"), "{log}");
+}
+
+#[test]
 fn a_weak_requester_is_flagged_in_the_dialog() {
     let mut args = arguments();
     args.push("--weak");

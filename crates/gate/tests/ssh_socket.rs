@@ -210,8 +210,11 @@ use common::differential::{
 
 const SSH: &[SocketKind] = &[SocketKind::Ssh];
 
-/// The message type of the sign request, which the next ticket handles.
+/// The message type of the sign request.
 const SIGN_REQUEST: u8 = 13;
+
+/// `SSH_AGENT_SIGN_RESPONSE`.
+const SSH_SIGN_RESPONSE: u8 = 14;
 
 /// The refusal the Gate gives: the one-byte `SSH_AGENT_FAILURE`.
 const FAILURE: &str = "failure";
@@ -234,6 +237,13 @@ fn lists_with_a_body(case: &str) -> bool {
     case == "ssh type 11 with a body"
 }
 
+/// The id of the sign request for a key that is in the key store but not an ssh key.
+const UNLISTED_SIGN: &str = "ssh type 13 sign with a key that is not an ssh key";
+
+fn signs_with_an_unlisted_key(case: &str) -> bool {
+    case == UNLISTED_SIGN
+}
+
 /// The deviation list of the spec, the rows that apply to the ssh Socket, each with the probes
 /// that show the Gate's refusal. Rows the harness found are marked.
 const DEVIATIONS: &[Deviation] = &[
@@ -243,6 +253,13 @@ const DEVIATIONS: &[Deviation] = &[
         applies: changes_agent_state,
         gate_code: FAILURE,
         why: "They change agent state or its environment, or report success they did not earn.",
+    },
+    Deviation {
+        name: "ssh sign with a key not listed as an ssh key",
+        sockets: SSH,
+        applies: signs_with_an_unlisted_key,
+        gate_code: FAILURE,
+        why: "Closes cross-protocol signing: the agent signs with any key in its store.",
     },
     // Found by the harness: not in the spec's list yet.
     Deviation {
@@ -270,6 +287,14 @@ fn string(bytes: &[u8]) -> Vec<u8> {
     let mut out = u32::try_from(bytes.len()).unwrap().to_be_bytes().to_vec();
     out.extend_from_slice(bytes);
     out
+}
+
+/// A sign request: the key's blob, the data and the flags.
+fn sign_request(blob: &[u8], data: &[u8], flags: u32) -> SshRequest {
+    let mut body = string(blob);
+    body.extend(string(data));
+    body.extend(flags.to_be_bytes());
+    SshRequest::with_body(SIGN_REQUEST, &body)
 }
 
 /// A frame of a type that is not the sign request, with `size` bytes in the message.
@@ -442,8 +467,8 @@ fn a_refused_request_gets_the_one_byte_failure_and_the_connection_stays_open() {
     let list = || SshRequest::of_type(SSH_REQUEST_IDENTITIES);
     let listing = differential.on_gate(&Case::new("list", vec![list()]));
     assert_eq!(listing.kind(), Some(SSH_IDENTITIES_ANSWER));
-    // Every type 0 to 255 but listing (the sign request, 13, included for now), bare and with a
-    // body.
+    // Every type 0 to 255 but listing, bare and with a body. A sign request with no key in it
+    // is no sign request.
     for kind in (0..=255u8).filter(|kind| *kind != SSH_REQUEST_IDENTITIES) {
         for with_body in [false, true] {
             let (id, request) = type_case(kind, with_body);
@@ -457,12 +482,13 @@ fn a_refused_request_gets_the_one_byte_failure_and_the_connection_stays_open() {
 
 #[test]
 fn each_deviation_is_a_failure_with_the_refusal_the_list_names() {
-    let Some((_fixture, differential)) =
+    let Some((fixture, differential)) =
         start("each_deviation_is_a_failure_with_the_refusal_the_list_names")
     else {
         return;
     };
     let blob = listed_blob(&differential);
+    let unlisted_sign = sign_request(&blob, b"data to sign", 0);
     let mut add = vec![17];
     for part in [&b"ssh-ed25519"[..], &[7; 32], &[9; 64], b"comment"] {
         add.extend(string(part));
@@ -486,7 +512,12 @@ fn each_deviation_is_a_failure_with_the_refusal_the_list_names() {
         probes.push(type_case(kind, false));
         probes.push(type_case(kind, true));
     }
+    probes.push((UNLISTED_SIGN.to_owned(), unlisted_sign));
     for deviation in DEVIATIONS {
+        if (deviation.applies)(UNLISTED_SIGN) {
+            // The key stays in the key store; the listing no longer has it.
+            fixture.unlist_for_ssh();
+        }
         let mut shown = 0;
         for (id, request) in &probes {
             if !(deviation.applies)(id) {
@@ -512,7 +543,10 @@ use std::io::{Read, Write};
 use std::process::Output;
 use std::sync::{Arc, Mutex};
 
-use sereno_gate::{Audit, AuditEvent, Blocked, CommandPolicy, DisplayEnv};
+use sereno_gate::{
+    Audit, AuditEvent, Blocked, CommandPolicy, DisplayEnv, GateDecision, GatedOperation,
+    GatedRequest, Keygrip,
+};
 
 fn have(tool: &str) -> bool {
     Command::new(tool)
@@ -722,17 +756,332 @@ fn an_oversize_frame_ends_the_connection_without_waiting_for_its_body() {
 }
 
 #[test]
-fn the_sign_request_is_refused_for_now() {
-    let Some((fixture, differential)) = start("the_sign_request_is_refused_for_now") else {
+fn a_sign_request_for_a_listed_key_gets_the_agents_own_signature() {
+    let Some((_fixture, differential)) =
+        start("a_sign_request_for_a_listed_key_gets_the_agents_own_signature")
+    else {
         return;
     };
-    let mut sign = vec![SIGN_REQUEST];
-    sign.extend(string(&listed_blob(&differential)));
-    sign.extend(string(b"data to sign"));
-    sign.extend([0, 0, 0, 0]);
-    let reply = differential.on_gate(&Case::new("sign", vec![SshRequest::Frame(sign)]));
+    let blob = listed_blob(&differential);
+    let case = Case::new(
+        "ssh type 13 sign with a listed key",
+        vec![sign_request(&blob, b"data to sign", 0)],
+    );
+    let outcome = differential.run(&case).unwrap();
+    // Ed25519 signs deterministically: the Gate's answer is the agent's, byte for byte.
+    assert_eq!(outcome.row.verdict, Verdict::Same);
+    assert_eq!(
+        differential.on_gate(&case).kind(),
+        Some(SSH_SIGN_RESPONSE),
+        "{outcome:?}",
+        outcome = outcome.row
+    );
+}
+
+#[test]
+fn the_rsa_sign_flags_0x02_and_0x04_pass_through_and_every_other_bit_is_the_agents_refusal() {
+    let Some((_fixture, differential)) = Fixture::start_in(
+        "the_rsa_sign_flags_0x02_and_0x04_pass_through_and_every_other_bit_is_the_agents_refusal",
+        SSH,
+        TestHome::with_rsa_signing_key(),
+    )
+    .map(|fixture| {
+        let differential = fixture.differential::<SshWire>(SocketKind::Ssh, DEVIATIONS);
+        (fixture, differential)
+    }) else {
+        return;
+    };
+    let blob = listed_blob(&differential);
+    // The algorithm the signature names: the Gate did not change what the client asked for.
+    let algorithm = |reply: &SshReply| {
+        let SshReply::Frame(payload) = reply else {
+            panic!("no answer: {reply:?}");
+        };
+        // The type, the length of the signature, then the length of the algorithm name.
+        let name_len = u32::from_be_bytes(payload[5..9].try_into().unwrap()) as usize;
+        String::from_utf8(payload[9..9 + name_len].to_vec()).unwrap()
+    };
+    for (flags, name) in [
+        (0, "ssh-rsa"),
+        (0x02, "rsa-sha2-256"),
+        (0x04, "rsa-sha2-512"),
+    ] {
+        let case = Case::new(
+            format!("ssh type 13 sign with rsa flags {flags:#04x}"),
+            vec![sign_request(&blob, b"data to sign", flags)],
+        );
+        let outcome = differential.run(&case).unwrap();
+        assert_eq!(outcome.row.verdict, Verdict::Same, "{flags:#x}");
+        let reply = differential.on_gate(&case);
+        assert_eq!(reply.kind(), Some(SSH_SIGN_RESPONSE), "{flags:#x}");
+        assert_eq!(algorithm(&reply), name, "{flags:#x}");
+    }
+    // Bits the agent does not take: it refuses, and so does the Gate (by passing them on).
+    for flags in [0x01, 0x03, 0x08, 0x8000_0000, u32::MAX] {
+        let case = Case::new(
+            format!("ssh type 13 sign with rsa flags {flags:#x}"),
+            vec![sign_request(&blob, b"data to sign", flags)],
+        );
+        let outcome = differential.run(&case).unwrap();
+        assert_eq!(
+            outcome.gate,
+            Class::Refused(FAILURE.to_owned()),
+            "{flags:#x}"
+        );
+        assert_eq!(outcome.reference, outcome.gate, "{flags:#x}");
+    }
+}
+
+#[test]
+fn the_blob_of_a_key_that_is_not_an_ssh_key_gets_no_signature() {
+    let Some((fixture, differential)) =
+        start("the_blob_of_a_key_that_is_not_an_ssh_key_gets_no_signature")
+    else {
+        return;
+    };
+    let blob = listed_blob(&differential);
+    let sign = Case::new(
+        UNLISTED_SIGN,
+        vec![sign_request(&blob, b"crafted digest", 0)],
+    );
+    // Listed, the key signs on both sides.
+    assert_eq!(differential.run(&sign).unwrap().row.verdict, Verdict::Same);
+    // An OpenPGP key only: the agent signs with it, whatever the listing says, and the Gate
+    // gives the client the failure and nothing else.
+    fixture.unlist_for_ssh();
+    let listing = differential.on_gate(&Case::new(
+        "list",
+        vec![SshRequest::of_type(SSH_REQUEST_IDENTITIES)],
+    ));
+    assert!(identities(&listing).is_empty(), "{listing:?}");
+    let outcome = differential.run(&sign).unwrap();
+    assert_eq!(outcome.reference, Class::Allowed, "the reference signs");
+    assert_eq!(outcome.row.verdict, Verdict::Stricter(DEVIATIONS[1].name));
+    assert_eq!(
+        differential.on_gate(&sign),
+        SshReply::Frame(vec![SSH_AGENT_FAILURE])
+    );
+}
+
+#[test]
+fn a_blob_the_agent_does_not_know_and_a_sign_request_that_is_not_whole_are_refused() {
+    let Some((_fixture, differential)) =
+        start("a_blob_the_agent_does_not_know_and_a_sign_request_that_is_not_whole_are_refused")
+    else {
+        return;
+    };
+    let blob = listed_blob(&differential);
+    let list = || SshRequest::of_type(SSH_REQUEST_IDENTITIES);
+    let listing = differential.on_gate(&Case::new("list", vec![list()]));
+
+    // A well-formed ed25519 blob of a key nobody has.
+    let mut stranger = string(b"ssh-ed25519");
+    stranger.extend(string(&[7; 32]));
+    // The listed blob with one byte changed.
+    let mut changed = blob.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    let mut whole = string(&blob);
+    whole.extend(string(b"data"));
+    whole.extend(0u32.to_be_bytes());
+    let mut trailing = whole.clone();
+    trailing.push(0);
+    let probes = [
+        ("a key nobody has", sign_request(&stranger, b"data", 0)),
+        (
+            "the listed blob changed",
+            sign_request(&changed, b"data", 0),
+        ),
+        ("an empty blob", sign_request(&[], b"data", 0)),
+        (
+            "the listed blob with bytes after it",
+            sign_request(&[&blob[..], b"x"].concat(), b"data", 0),
+        ),
+        ("no body", SshRequest::of_type(SIGN_REQUEST)),
+        (
+            "no flags",
+            SshRequest::with_body(SIGN_REQUEST, &whole[..whole.len() - 4]),
+        ),
+        (
+            "half the flags",
+            SshRequest::with_body(SIGN_REQUEST, &whole[..whole.len() - 2]),
+        ),
+        (
+            "bytes after the flags",
+            SshRequest::with_body(SIGN_REQUEST, &trailing),
+        ),
+        (
+            "a blob longer than the frame",
+            SshRequest::with_body(SIGN_REQUEST, &[0xff, 0xff, 0xff, 0xff, 1, 2, 3]),
+        ),
+    ];
+    for (what, request) in probes {
+        let case = Case::new(
+            format!("ssh type 13 sign with {what}"),
+            vec![request.clone()],
+        );
+        assert_eq!(
+            differential.on_gate(&case),
+            SshReply::Frame(vec![SSH_AGENT_FAILURE]),
+            "{what}"
+        );
+        let after = Case::new(case.id.clone(), vec![request, list()]);
+        assert_eq!(
+            differential.on_gate(&after),
+            listing,
+            "{what}: the connection stays open"
+        );
+    }
+}
+
+/// Answers every gated request with `verdict` and keeps the requests.
+struct Deciding {
+    verdict: sereno_gate::Verdict,
+    seen: Mutex<Vec<GatedRequest>>,
+    completed: Mutex<Vec<sereno_assuan::Outcome>>,
+}
+
+impl GateDecision for Deciding {
+    fn decide(&self, request: &GatedRequest) -> sereno_gate::Verdict {
+        self.seen.lock().unwrap().push(request.clone());
+        self.verdict
+    }
+
+    fn completed(&self, _request: &GatedRequest, outcome: sereno_assuan::Outcome) {
+        self.completed.lock().unwrap().push(outcome);
+    }
+}
+
+fn deciding(verdict: sereno_gate::Verdict) -> Arc<Deciding> {
+    Arc::new(Deciding {
+        verdict,
+        seen: Mutex::default(),
+        completed: Mutex::default(),
+    })
+}
+
+#[test]
+fn a_sign_request_is_decided_as_authenticate_on_the_ssh_socket_and_a_denial_is_a_failure() {
+    use sereno_gate::Verdict as Gate;
+    let test =
+        "a_sign_request_is_decided_as_authenticate_on_the_ssh_socket_and_a_denial_is_a_failure";
+    let denial = Gate::DenyWith(
+        sereno_assuan::ErrorCode::new(
+            sereno_assuan::Source::GPG_AGENT,
+            sereno_assuan::Code::FORBIDDEN,
+        ),
+        "Access PIN required",
+    );
+    for (verdict, signs) in [(Gate::Forward, true), (denial, false)] {
+        let decision = deciding(verdict);
+        let audit = Arc::new(Recording::default());
+        let Some(fixture) =
+            Fixture::start_with_policy(test, SSH, TestHome::with_key(), |display| {
+                Arc::new(
+                    CommandPolicy::new(display.clone())
+                        .with_gate_decision(decision.clone())
+                        .with_audit(audit.clone()),
+                )
+            })
+        else {
+            return;
+        };
+        let differential = fixture.differential::<SshWire>(SocketKind::Ssh, DEVIATIONS);
+        let blob = listed_blob(&differential);
+        let reply = differential.on_gate(&Case::new(
+            "sign",
+            vec![sign_request(&blob, b"data to sign", 0)],
+        ));
+        assert_eq!(reply.kind() == Some(SSH_SIGN_RESPONSE), signs, "{reply:?}");
+        if !signs {
+            assert_eq!(reply, SshReply::Frame(vec![SSH_AGENT_FAILURE]));
+        }
+
+        let seen = decision.seen.lock().unwrap().clone();
+        let [request] = seen.as_slice() else {
+            panic!("one decision expected: {seen:?}");
+        };
+        assert_eq!(request.operation, GatedOperation::Authenticate);
+        assert_eq!(request.socket, SocketKind::Ssh);
+        assert_eq!(
+            request.keygrip.as_ref().map(Keygrip::as_str),
+            Some(fixture.grips[0].as_str())
+        );
+        assert_eq!(request.requester.id().pid, std::process::id());
+        // Only what the agent answered is reported back to the decision.
+        assert_eq!(
+            *decision.completed.lock().unwrap(),
+            if signs {
+                vec![sereno_assuan::Outcome::Ok]
+            } else {
+                vec![]
+            }
+        );
+
+        let events = audit.0.lock().unwrap().clone();
+        let [
+            AuditEvent::Allowed {
+                socket,
+                operation,
+                keygrip,
+                ..
+            }
+            | AuditEvent::Denied {
+                socket,
+                operation,
+                keygrip,
+                ..
+            },
+        ] = events.as_slice()
+        else {
+            panic!("one decision expected in the journal: {events:?}");
+        };
+        assert_eq!(*socket, SocketKind::Ssh);
+        assert_eq!(*operation, GatedOperation::Authenticate);
+        assert_eq!(
+            keygrip.as_ref().map(Keygrip::as_str),
+            Some(fixture.grips[0].as_str())
+        );
+        assert_eq!(matches!(events[0], AuditEvent::Allowed { .. }), signs);
+    }
+}
+
+#[test]
+fn a_blob_that_is_not_an_ssh_key_never_reaches_the_gate_decision() {
+    let test = "a_blob_that_is_not_an_ssh_key_never_reaches_the_gate_decision";
+    let decision = deciding(sereno_gate::Verdict::Forward);
+    let audit = Arc::new(Recording::default());
+    let Some(fixture) = Fixture::start_with_policy(test, SSH, TestHome::with_key(), |display| {
+        Arc::new(
+            CommandPolicy::new(display.clone())
+                .with_gate_decision(decision.clone())
+                .with_audit(audit.clone()),
+        )
+    }) else {
+        return;
+    };
+    let differential = fixture.differential::<SshWire>(SocketKind::Ssh, DEVIATIONS);
+    let blob = listed_blob(&differential);
+    fixture.unlist_for_ssh();
+    let reply = differential.on_gate(&Case::new(
+        "sign",
+        vec![sign_request(&blob, b"crafted digest", 0)],
+    ));
     assert_eq!(reply, SshReply::Frame(vec![SSH_AGENT_FAILURE]));
-    drop(fixture);
+    // No question to the user, no signature, and the refusal is in the journal.
+    assert!(decision.seen.lock().unwrap().is_empty());
+    let events = audit.0.lock().unwrap().clone();
+    assert!(
+        matches!(
+            events.as_slice(),
+            [AuditEvent::Blocked {
+                socket: SocketKind::Ssh,
+                command,
+                action: Blocked::SshFailure,
+                ..
+            }] if command == "ssh-agent request 13"
+        ),
+        "{events:?}"
+    );
 }
 
 /// Keeps what the Gate records.

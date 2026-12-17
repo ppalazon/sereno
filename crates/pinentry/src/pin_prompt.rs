@@ -87,8 +87,8 @@ pub fn parse_arguments(args: impl IntoIterator<Item = String>) -> Result<Argumen
         }
     }
     let operation = operation.ok_or("--operation is required")?;
-    if !matches!(operation.as_str(), "sign" | "decrypt") {
-        return Err("--operation is sign or decrypt".to_owned());
+    if !matches!(operation.as_str(), "sign" | "decrypt" | "authenticate") {
+        return Err("--operation is sign, decrypt or authenticate".to_owned());
     }
     Ok(Arguments {
         operation,
@@ -107,10 +107,10 @@ pub fn parse_arguments(args: impl IntoIterator<Item = String>) -> Result<Argumen
 /// The dialog: the Requester and the key, and one PIN field.
 #[must_use]
 pub fn form(arguments: &Arguments) -> Form {
-    let verb = if arguments.operation == "sign" {
-        "sign with"
-    } else {
-        "decrypt with"
+    let verb = match arguments.operation.as_str() {
+        "sign" => "sign with",
+        "authenticate" => "authenticate (ssh) with",
+        _ => "decrypt with",
     };
     let mut form = Form::secrets(vec![Field::access_pin("Access PIN:")])
         .with_info(

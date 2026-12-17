@@ -9,7 +9,7 @@
 //! # The helper's contract
 //!
 //! ```text
-//! sereno-pin-prompt --operation sign|decrypt --socket openpgp|extra|browser|ssh
+//! sereno-pin-prompt --operation sign|decrypt|authenticate --socket openpgp|extra|browser|ssh
 //!                --requester TEXT [--weak] --keygrip KEYGRIP
 //!                [--timeout SECONDS]
 //! ```

@@ -104,6 +104,10 @@ struct Env {
     extra_socket: Option<PathBuf>,
     /// The browser Socket, when the Gate was started with it.
     browser_socket: Option<PathBuf>,
+    /// The ssh Socket, when the Gate was started with it.
+    ssh_socket: Option<PathBuf>,
+    /// The `GnuPG` home of the Gate, whose `sshcontrol` lists the ssh keys.
+    home: PathBuf,
     runtime_dir: PathBuf,
     pinentry_script: PathBuf,
     helper_script: PathBuf,
@@ -220,6 +224,21 @@ impl Env {
         })
     }
 
+    /// A Gate that offers the ssh Socket too. The agent lists the first key as an ssh key.
+    fn start_with_ssh() -> Self {
+        Self::start_configured(PASSPHRASE, |config| config.ssh_socket = true)
+    }
+
+    /// Lists exactly the primary keys `keys` (indexes into `self.keys`) as ssh keys. The agent
+    /// reads `sshcontrol` on each request.
+    fn list_for_ssh(&self, keys: &[usize]) {
+        let lines: Vec<&str> = keys
+            .iter()
+            .flat_map(|key| [self.keys[*key].primary.as_str(), "\n"])
+            .collect();
+        fs::write(self.home.join("sshcontrol"), lines.concat()).unwrap();
+    }
+
     /// The path of `socket`, which the Gate must offer.
     fn socket(&self, socket: SocketKind) -> &Path {
         match socket {
@@ -232,7 +251,7 @@ impl Env {
                 .browser_socket
                 .as_deref()
                 .expect("the browser Socket is on"),
-            SocketKind::Ssh => panic!("the Gate does not offer that Socket"),
+            SocketKind::Ssh => self.ssh_socket.as_deref().expect("the ssh Socket is on"),
         }
     }
 
@@ -300,6 +319,9 @@ impl Env {
             ..GateConfig::default()
         };
         configure(&mut config);
+        if config.ssh_socket {
+            fs::write(home.join("sshcontrol"), format!("{}\n", keys[0].primary)).unwrap();
+        }
         let clock = Arc::new(ManualClock::default());
         let prompter = HelperPrompter::new(helper_wrapper, display.clone())
             .with_verification_phrase(phrase.clone())
@@ -336,13 +358,14 @@ impl Env {
                     gate.public_socket().to_path_buf(),
                     gate.socket_path(SocketKind::Extra).map(Path::to_path_buf),
                     gate.socket_path(SocketKind::Browser).map(Path::to_path_buf),
+                    gate.socket_path(SocketKind::Ssh).map(Path::to_path_buf),
                     gate.runtime_dir().to_path_buf(),
                 )))
                 .unwrap();
                 gate.serve(&stop)
             }
         });
-        let (gate_socket, extra_socket, browser_socket, runtime_dir) =
+        let (gate_socket, extra_socket, browser_socket, ssh_socket, runtime_dir) =
             rx.recv().unwrap().expect("the Gate starts");
         Self {
             dir,
@@ -350,6 +373,8 @@ impl Env {
             gate_socket,
             extra_socket,
             browser_socket,
+            ssh_socket,
+            home,
             runtime_dir,
             pinentry_script,
             helper_script,
@@ -548,6 +573,61 @@ fn wait_for(mut condition: impl FnMut() -> bool) {
     }
 }
 
+/// An ssh-agent string: a length and the bytes.
+fn ssh_string(bytes: &[u8]) -> Vec<u8> {
+    let mut out = u32::try_from(bytes.len()).unwrap().to_be_bytes().to_vec();
+    out.extend_from_slice(bytes);
+    out
+}
+
+/// One ssh-agent frame out, one back, the answer's type byte and message.
+fn ssh_exchange(stream: &mut UnixStream, payload: &[u8]) -> Vec<u8> {
+    use std::io::Read;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .unwrap();
+    let mut frame = u32::try_from(payload.len()).unwrap().to_be_bytes().to_vec();
+    frame.extend_from_slice(payload);
+    stream.write_all(&frame).unwrap();
+    let mut length = [0u8; 4];
+    stream.read_exact(&mut length).unwrap();
+    let mut answer = vec![0u8; u32::from_be_bytes(length) as usize];
+    stream.read_exact(&mut answer).unwrap();
+    answer
+}
+
+/// The public key blobs the ssh socket at `path` lists.
+fn ssh_blobs(path: &Path) -> Vec<Vec<u8>> {
+    let mut stream = UnixStream::connect(path).unwrap();
+    let answer = ssh_exchange(&mut stream, &[11]);
+    assert_eq!(answer.first(), Some(&12), "{answer:?}");
+    let count = u32::from_be_bytes(answer[1..5].try_into().unwrap());
+    let mut rest = &answer[5..];
+    let mut blobs = Vec::new();
+    for _ in 0..count {
+        let blob_len = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+        blobs.push(rest[4..4 + blob_len].to_vec());
+        let comment_len =
+            u32::from_be_bytes(rest[4 + blob_len..8 + blob_len].try_into().unwrap()) as usize;
+        rest = &rest[8 + blob_len + comment_len..];
+    }
+    blobs
+}
+
+/// An ssh sign request for the key `blob`: `OK` for a signature, `FAILURE` for the refusal.
+fn ssh_sign(path: &Path, blob: &[u8]) -> String {
+    let mut stream = UnixStream::connect(path).unwrap();
+    let mut request = vec![13];
+    request.extend(ssh_string(blob));
+    request.extend(ssh_string(b"data to sign"));
+    request.extend([0, 0, 0, 0]);
+    match ssh_exchange(&mut stream, &request).first() {
+        Some(14) => "OK".to_owned(),
+        Some(5) => "FAILURE".to_owned(),
+        other => panic!("unexpected answer {other:?}"),
+    }
+}
+
 /// The client side. Not a test: it does nothing unless the tests above started it.
 #[test]
 fn client_process() {
@@ -579,6 +659,16 @@ fn client_process() {
     // A leading newline: libtest prints its own text in front of the first line.
     println!();
     for (grip, socket) in grips.split(',').zip(sockets) {
+        if Path::new(socket)
+            .extension()
+            .is_some_and(|ext| ext == "ssh")
+        {
+            // The ssh Socket: sign with the first key it lists. The Gate finds the keygrip itself.
+            let path = Path::new(socket);
+            let blob = ssh_blobs(path).remove(0);
+            println!("RESULT {}", ssh_sign(path, &blob));
+            continue;
+        }
         let stream = UnixStream::connect(socket).unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut writer = stream;
@@ -1430,6 +1520,402 @@ fn the_dialog_names_the_extra_socket_and_the_agents_remote_site_note_is_absent()
         !dialogs[0].contains("Request from a remote site"),
         "{dialogs:?}"
     );
+}
+
+// The ssh Socket: the same Access PIN rules for an authentication, which a dialog never calls a
+// signature. A client process signs with the one key `sshcontrol` lists.
+
+const SSH_SOCKET_LINE: &str = "Socket: ssh socket (an ssh client or a forwarded agent)";
+
+#[test]
+fn the_first_ssh_authentication_takes_the_passphrase_and_the_pin_in_one_authenticate_dialog() {
+    let env = Env::start_with_ssh();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+
+    // The helper has no answers: a PIN prompt for the trigger would fail the request. The
+    // second connection is the same Requester.
+    let results = env.client_through(
+        &[SocketKind::Ssh, SocketKind::Ssh],
+        Via::Direct,
+        Operation::Sign,
+        &[&k1, &k1],
+    );
+    assert_eq!(results, ["OK", "OK"]);
+
+    let dialogs = env.dialogs("sereno-pinentry");
+    assert_eq!(dialogs.len(), 1, "{dialogs:?}");
+    for text in [
+        "kind: Passphrase",
+        "kind: AccessPin",
+        SSH_SOCKET_LINE,
+        "Operation: authenticate (ssh)",
+        "Requester",
+        &format!("keygrip {k1}"),
+    ] {
+        assert!(dialogs[0].contains(text), "missing {text}: {dialogs:?}");
+    }
+    assert!(!dialogs[0].contains("Operation: sign"), "{dialogs:?}");
+    assert!(env.dialogs("sereno-pin-prompt").is_empty());
+    // The PIN lives as long as the unlock, as for any other Socket.
+    assert_eq!(
+        env.access.cache_time_left(&grip(&k1)),
+        Some(Duration::from_secs(28800))
+    );
+}
+
+#[test]
+fn a_second_requester_must_enter_the_pin_for_an_ssh_authentication() {
+    let env = Env::start_with_ssh();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign_on(SocketKind::Ssh, Via::Direct, &k1), "OK");
+
+    // Another process: another Requester. The agent still holds the key; the Gate holds the PIN.
+    env.helper_says(&["secret 1234"]);
+    let results = env.client_through(
+        &[SocketKind::Ssh, SocketKind::Ssh],
+        Via::Direct,
+        Operation::Sign,
+        &[&k1, &k1],
+    );
+    assert_eq!(results, ["OK", "OK"]);
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 1);
+    let prompts = env.dialogs("sereno-pin-prompt");
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    for text in [
+        "kind: AccessPin",
+        SSH_SOCKET_LINE,
+        "Operation: authenticate (ssh)",
+    ] {
+        assert!(prompts[0].contains(text), "missing {text}: {prompts:?}");
+    }
+    assert!(!prompts[0].contains("kind: Passphrase"), "{prompts:?}");
+}
+
+#[test]
+fn a_key_unlocked_on_the_openpgp_socket_still_needs_the_pin_on_the_ssh_socket() {
+    let env = Env::start_with_ssh();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    env.helper_says(&["secret 1234"]);
+
+    // One process, so one Requester, through four connections: the unlock on the OpenPGP socket
+    // gives it a session there only. The ssh Socket asks for the PIN, then the session on it
+    // holds, and the one on the OpenPGP socket was never lost.
+    let results = env.client_through(
+        &[
+            SocketKind::OpenPgp,
+            SocketKind::Ssh,
+            SocketKind::Ssh,
+            SocketKind::OpenPgp,
+        ],
+        Via::Direct,
+        Operation::Sign,
+        &[&k1, &k1, &k1, &k1],
+    );
+    assert_eq!(results, ["OK"; 4]);
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 1);
+    let prompts = env.dialogs("sereno-pin-prompt");
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert!(prompts[0].contains(SSH_SOCKET_LINE), "{prompts:?}");
+    assert!(prompts[0].contains("authenticate (ssh)"), "{prompts:?}");
+}
+
+#[test]
+fn the_other_way_round_a_session_on_the_ssh_socket_grants_nothing_on_the_openpgp_socket() {
+    let env = Env::start_with_ssh();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    env.helper_says(&["secret 1234"]);
+
+    let results = env.client_through(
+        &[SocketKind::Ssh, SocketKind::OpenPgp, SocketKind::Ssh],
+        Via::Direct,
+        Operation::Sign,
+        &[&k1, &k1, &k1],
+    );
+    assert_eq!(results, ["OK"; 3]);
+    let dialogs = env.dialogs("sereno-pinentry");
+    assert_eq!(dialogs.len(), 1, "{dialogs:?}");
+    assert!(dialogs[0].contains(SSH_SOCKET_LINE), "{dialogs:?}");
+    let prompts = env.dialogs("sereno-pin-prompt");
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert!(
+        prompts[0].contains("Socket: OpenPGP socket (a program on this machine)"),
+        "{prompts:?}"
+    );
+    assert!(prompts[0].contains("Operation: sign"), "{prompts:?}");
+}
+
+#[test]
+fn a_cached_key_cannot_be_used_through_the_ssh_socket_without_the_pin() {
+    let env = Env::start_with_ssh();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+
+    // Another program on the ssh Socket: the agent still holds the key, the Gate holds the PIN.
+    // Nobody enters it: nothing is signed, and the agent was not asked to unlock anything.
+    env.helper_says(&["cancel"]);
+    assert_eq!(env.sign_on(SocketKind::Ssh, Via::Direct, &k1), "FAILURE");
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 1);
+
+    // A wrong PIN is no better.
+    env.helper_says(&["secret 9999", "cancel"]);
+    assert_eq!(env.sign_on(SocketKind::Ssh, Via::Direct, &k1), "FAILURE");
+    assert_eq!(
+        env.rejections("sereno-pin-prompt"),
+        ["Wrong Access PIN. 2 attempts left."]
+    );
+}
+
+#[test]
+fn three_wrong_pins_on_the_ssh_socket_are_a_lockout_for_every_socket() {
+    let env = Env::start_with_ssh();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+
+    env.helper_says(&["secret 9999", "secret 8888", "secret 7777", "secret 1234"]);
+    assert_eq!(env.sign_on(SocketKind::Ssh, Via::Direct, &k1), "FAILURE");
+    // The cache is flushed for everybody: the OpenPGP socket needs the passphrase again.
+    assert_eq!(env.access.cache_time_left(&grip(&k1)), None);
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 5678")]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 2);
+}
+
+#[test]
+fn a_lockout_on_the_openpgp_socket_stops_use_on_the_ssh_socket() {
+    let env = Env::start_with_ssh();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    env.helper_says(&["secret 1234"]);
+    // One program holds a session on both Sockets.
+    let results = env.client_through(
+        &[SocketKind::OpenPgp, SocketKind::Ssh],
+        Via::Direct,
+        Operation::Sign,
+        &[&k1, &k1],
+    );
+    assert_eq!(results, ["OK", "OK"]);
+
+    // Another program wastes three PINs on the OpenPGP socket.
+    env.helper_says(&["secret 9999", "secret 8888", "secret 7777"]);
+    assert_eq!(env.sign(Via::Direct, &k1), LOCKED_OUT);
+    // Neither the old PIN nor an old session works on the ssh Socket: the passphrase comes
+    // first, and the new PIN is the one that counts.
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 5678")]);
+    assert_eq!(env.sign_on(SocketKind::Ssh, Via::Direct, &k1), "OK");
+    let dialogs = env.dialogs("sereno-pinentry");
+    assert_eq!(dialogs.len(), 2, "{dialogs:?}");
+    assert!(dialogs[1].contains(SSH_SOCKET_LINE), "{dialogs:?}");
+}
+
+#[test]
+fn a_blob_that_is_not_an_ssh_key_opens_no_dialog_and_unlocks_nothing() {
+    let env = Env::start_with_ssh();
+    let ssh = env.socket(SocketKind::Ssh).to_path_buf();
+    // Both keys are ssh keys for a moment, to learn the blob of the second one; then it is an
+    // OpenPGP key only. The agent would sign with it all the same.
+    env.list_for_ssh(&[0, 1]);
+    let blobs = ssh_blobs(&ssh);
+    assert_eq!(blobs.len(), 2);
+    env.list_for_ssh(&[0]);
+
+    assert_eq!(ssh_sign(&ssh, &blobs[1]), "FAILURE");
+    assert!(env.dialogs("sereno-pinentry").is_empty());
+    assert!(env.dialogs("sereno-pin-prompt").is_empty());
+    assert_eq!(
+        env.access.cache_time_left(&grip(&env.keys[1].primary)),
+        None
+    );
+}
+
+/// A visible skip: written straight to stderr, so the test harness does not capture it.
+/// `SERENO_REQUIRE_SECURITY_TESTS=1` turns it into a failure.
+fn skipped(test: &str, why: &str) {
+    let _ = writeln!(std::io::stderr(), "\nSKIPPED: {test}: {why}");
+    assert!(
+        std::env::var("SERENO_REQUIRE_SECURITY_TESTS").map_or(true, |value| value != "1"),
+        "SERENO_REQUIRE_SECURITY_TESTS=1 turns the skip of {test} into a failure: {why}"
+    );
+}
+
+/// The `sshd` program, if the host has one.
+fn find_sshd() -> Option<PathBuf> {
+    ["/usr/sbin/sshd", "/usr/bin/sshd", "/usr/local/sbin/sshd"]
+        .iter()
+        .map(PathBuf::from)
+        .find(|path| path.exists())
+}
+
+/// A real `sshd`, run without privileges on a port of the loopback interface, with a throwaway
+/// host key. It lets in whoever proves one of the keys in `authorized_keys`, as the user running
+/// the tests.
+struct TestSshd {
+    child: std::process::Child,
+    port: u16,
+}
+
+impl TestSshd {
+    fn start(sshd: &Path, dir: &Path, authorized_keys: &[u8]) -> Self {
+        let host_key = dir.join("host_key");
+        let out = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&host_key)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let authorized = dir.join("authorized_keys");
+        fs::write(&authorized, authorized_keys).unwrap();
+        // A free port: bound and released at once, so a second test may race for it. The retry
+        // below covers that.
+        for _ in 0..5 {
+            let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            let config = dir.join("sshd_config");
+            fs::write(
+                &config,
+                format!(
+                    "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nAuthorizedKeysFile {}\n\
+                     PidFile {}\nUsePAM no\nPasswordAuthentication no\n\
+                     KbdInteractiveAuthentication no\nPubkeyAuthentication yes\nStrictModes no\n\
+                     LogLevel ERROR\n",
+                    host_key.display(),
+                    authorized.display(),
+                    dir.join("sshd.pid").display(),
+                ),
+            )
+            .unwrap();
+            let mut child = Command::new(sshd)
+                .args(["-D", "-e", "-f"])
+                .arg(&config)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if child.try_wait().unwrap().is_some() {
+                    break;
+                }
+                if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                    return Self { child, port };
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        panic!("the test sshd did not start");
+    }
+}
+
+impl Drop for TestSshd {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn real_ssh_logs_in_through_the_gate_after_the_pin_with_ssh_in_the_chain_and_the_shell_as_requester()
+ {
+    let test = "real_ssh_logs_in_through_the_gate_after_the_pin_with_ssh_in_the_chain_and_the_shell_as_requester";
+    let Some(sshd) = find_sshd() else {
+        skipped(
+            test,
+            "sshd is not available; real ssh against a test server is NOT verified",
+        );
+        return;
+    };
+    let tools = ["ssh", "ssh-add", "ssh-keygen"].iter().all(|tool| {
+        Command::new(tool)
+            .arg("-V")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok()
+    });
+    if !tools {
+        skipped(test, "ssh, ssh-add or ssh-keygen is not available");
+        return;
+    }
+    let env = Env::start_with_ssh();
+    let k1 = env.keys[0].primary.clone();
+    let gate = env.socket(SocketKind::Ssh).to_path_buf();
+
+    // The public key the Gate lists is the one the server lets in.
+    let listed = Command::new("ssh-add")
+        .arg("-L")
+        .env("SSH_AUTH_SOCK", &gate)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        listed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    let sshd = TestSshd::start(&sshd, env.dir.path(), &listed.stdout);
+
+    // `ssh` from a shell: the shell is the program that ran it, so the Requester. The shell runs
+    // ssh twice; the `true` keeps it from replacing itself with the last command.
+    let login = |shell_script: &str| {
+        Command::new("sh")
+            .args(["-c", shell_script, "sh"])
+            .env("SSH_AUTH_SOCK", &gate)
+            .env("SSH_PORT", sshd.port.to_string())
+            .env_remove("SSH_ASKPASS")
+            .stdin(Stdio::null())
+            .stderr(Stdio::inherit())
+            .output()
+            .unwrap()
+    };
+    let ssh = "ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=no \
+               -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -p \"$SSH_PORT\" 127.0.0.1";
+
+    // The first login unlocks the key: one dialog for the Passphrase and the Access PIN. The
+    // second one, from the same shell, needs no question.
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    let out = login(&format!("{ssh} echo first; {ssh} echo second; true"));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "first\nsecond\n");
+    let dialogs = env.dialogs("sereno-pinentry");
+    assert_eq!(dialogs.len(), 1, "{dialogs:?}");
+    assert!(env.dialogs("sereno-pin-prompt").is_empty());
+
+    // Another shell is another Requester: it enters the Access PIN, and then logs in.
+    env.helper_says(&["secret 1234"]);
+    let out = login(&format!("{ssh} echo third; true"));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "third\n");
+    let prompts = env.dialogs("sereno-pin-prompt");
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 1);
+
+    // `sh` may be a link to another shell, which names itself.
+    let shell = fs::canonicalize("/bin/sh").unwrap();
+    let shell = shell.file_name().unwrap().to_string_lossy().into_owned();
+    for dialog in [&dialogs[0], &prompts[0]] {
+        // The chain starts with ssh, which the Gate skipped to find the shell.
+        assert!(
+            dialog.contains(&format!("ssh \u{2190} {shell} \u{2190} ")),
+            "{dialog}"
+        );
+        assert!(dialog.contains("Operation: authenticate (ssh)"), "{dialog}");
+        assert!(dialog.contains(SSH_SOCKET_LINE), "{dialog}");
+    }
+    assert!(env.access.cache_time_left(&grip(&k1)).is_some());
 }
 
 // The browser Socket: the same Access PIN rules, with the Socket named as a web browser.

@@ -21,8 +21,9 @@
 //! # Extending the relay
 //!
 //! A [`Policy`] sees every command before it reaches the agent and may forward, swallow or deny
-//! it. [`CommandPolicy`] is the default-deny allowlist the Gate runs with. Commands that use a
-//! key (`PKSIGN`, `PKDECRYPT`) go through a [`GateDecision`]; the one the Gate runs with is
+//! it. [`CommandPolicy`] is the default-deny allowlist the Gate runs with. Requests that use a
+//! key (`PKSIGN`, `PKDECRYPT`, and an ssh sign request, the operation `authenticate`) go through
+//! a [`GateDecision`]; the one the Gate runs with is
 //! [`AccessControl`] (Access PIN and Access Sessions). The relay tells the policy what the agent
 //! answered ([`SessionPolicy::completed`]) and which pinentry it started
 //! ([`SessionPolicy::pinentry_launched`]). Who asks comes from the operating system
@@ -38,6 +39,7 @@ mod command_policy;
 mod config;
 mod display;
 mod error;
+mod fingerprint;
 mod gate;
 mod notify;
 mod policy;

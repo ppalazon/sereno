@@ -10,7 +10,7 @@ The pinentry `gpg-agent` starts (the Gate passes `--pinentry-program`). It speak
 
 Behind the Gate (the environment names its control socket in `SERENO_GATE_CONTROL`) the dialog for a key has two fields: the Passphrase and a four-digit Access PIN, both entered once. The pinentry sends the PIN to the Gate, tied to the keygrip from `SETKEYINFO`, and only then hands the passphrase to the agent; if the Gate does not take it, the agent gets an error and nothing unlocks. Without a keygrip the dialog is refused. Outside the Gate (no `SERENO_GATE_CONTROL`) it asks for the passphrase only.
 
-`sereno-pin-prompt` is the Gate's PIN prompt helper, built from this crate because it shares the dialog: `sereno-pin-prompt --operation sign|decrypt --requester TEXT [--weak] --keygrip GRIP`. It writes the PIN to stdout and exits 0 (1 cancelled, 2 timed out, 3 failure). It calls `harden_process` first and, once its window is open, confines itself under a syscall filter (`sereno_secmem::confine_pin_prompt`): no new files, sockets, processes or executable mappings. The filter exists for Linux on x86_64 only; elsewhere the helper refuses to run.
+`sereno-pin-prompt` is the Gate's PIN prompt helper, built from this crate because it shares the dialog: `sereno-pin-prompt --operation sign|decrypt|authenticate --requester TEXT [--weak] --keygrip GRIP`. It writes the PIN to stdout and exits 0 (1 cancelled, 2 timed out, 3 failure). It calls `harden_process` first and, once its window is open, confines itself under a syscall filter (`sereno_secmem::confine_pin_prompt`): no new files, sockets, processes or executable mappings. The filter exists for Linux on x86_64 only; elsewhere the helper refuses to run.
 
 ## Test
 

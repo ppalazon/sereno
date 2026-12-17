@@ -199,6 +199,9 @@ struct State {
     requesters: HashMap<u32, (String, SocketKind)>,
     /// Keys with no record that a request is unlocking now.
     inflight: HashSet<Keygrip>,
+    /// The ssh sign requests the agent is working on, by key: the agent has no way to tell the
+    /// Gate which pinentry it starts for one (see [`AccessControl::adopt_ssh_pinentry`]).
+    ssh_requests: HashMap<Keygrip, GatedRequest>,
     sessions: SessionStore,
     /// Grips invalidated locally whose agent cache still needs to be cleared.
     flush_pending: Vec<Keygrip>,
@@ -214,6 +217,7 @@ impl State {
             contexts: HashMap::new(),
             requesters: HashMap::new(),
             inflight: HashSet::new(),
+            ssh_requests: HashMap::new(),
             sessions: SessionStore::new(timings),
             flush_pending: Vec::new(),
         }
@@ -254,6 +258,7 @@ impl State {
         self.pending.clear();
         self.launched.clear();
         self.requesters.clear();
+        self.ssh_requests.clear();
         self.sessions.clear();
     }
 }
@@ -408,7 +413,7 @@ impl AccessControl {
         let mut context = sereno_control::DialogContext {
             requester: request.requester.describe(),
             weak: request.requester.is_weak(),
-            operation: request.operation.as_str().into(),
+            operation: request.operation.describe().into(),
             socket: request.socket,
             uid: "Unavailable (not supplied by the Gate keyring)".into(),
             fingerprint: "Unavailable".into(),
@@ -698,6 +703,7 @@ impl AccessControl {
             state.requesters.remove(&pid);
         }
         state.launched.retain(|_, grip| grip != keygrip);
+        state.ssh_requests.remove(keygrip);
         state.inflight.remove(keygrip);
         self.inflight_released.notify_all();
         (state.pending.remove(keygrip), launched)
@@ -755,7 +761,16 @@ impl GateDecision for AccessControl {
         };
         for _ in 0..MAX_ATTEMPTS {
             match self.step(request, keygrip) {
-                Step::Done(verdict) => return verdict,
+                Step::Done(verdict) => {
+                    if verdict == Verdict::Forward
+                        && request.operation == GatedOperation::Authenticate
+                    {
+                        lock(&self.state)
+                            .ssh_requests
+                            .insert(keygrip.clone(), request.clone());
+                    }
+                    return verdict;
+                }
                 Step::Again => {}
             }
         }
@@ -862,6 +877,33 @@ impl GateDecision for AccessControl {
 }
 
 impl AccessControl {
+    /// Makes the pinentry with process ID `pid` the one of the ssh sign request in flight for
+    /// `keygrip`. `false` when no such request is in flight.
+    ///
+    /// The agent announces the pinentry it starts for a request on its standard socket with an
+    /// inquiry on that connection (`PINENTRY_LAUNCHED`), and the Gate learns the pid from it. An
+    /// ssh request is not an Assuan session, so the agent cannot announce anything. The caller
+    /// has checked that the process is a child of the agent, which starts no other process that
+    /// talks to the Gate, and `keygrip` is what the pinentry says it asks for: the key the agent
+    /// named in `SETKEYINFO s/<keygrip>`.
+    fn adopt_ssh_pinentry(&self, pid: u32, keygrip: &Keygrip) -> bool {
+        let Some(request) = lock(&self.state).ssh_requests.get(keygrip).cloned() else {
+            return false;
+        };
+        let context = self.context(&request, keygrip);
+        let mut state = lock(&self.state);
+        // The request may have ended while the context was being made.
+        if !state.ssh_requests.contains_key(keygrip) {
+            return false;
+        }
+        state.launched.insert(pid, keygrip.clone());
+        state.contexts.insert(pid, context);
+        state
+            .requesters
+            .insert(pid, (request.requester.to_string(), request.socket));
+        true
+    }
+
     /// Writes the paste the pinentry with process ID `pid` reports to the audit log. Only a notice
     /// for the key of its own request counts.
     fn take_paste_notice(&self, pid: u32, expected: &Keygrip, stream: &mut UnixStream) -> Reply {
@@ -891,33 +933,41 @@ impl AccessControl {
     fn take_pending_pin(&self, pid: u32, stream: &mut UnixStream) -> Option<Reply> {
         // Only the pinentry the agent started for a request in flight may speak here. Anyone else
         // who can reach the socket is turned away before it can send anything.
-        let expected = lock(&self.state).launched.get(&pid).cloned();
         let agent = self.agent.get()?;
-        let is_agents_child = self.procfs.parent(pid) == Some(agent.pid());
-        let Some(expected) = expected.filter(|_| is_agents_child) else {
+        if self.procfs.parent(pid) != Some(agent.pid()) {
             return Some(Reply::Rejected);
-        };
+        }
         let mut kind = [0];
         let peeked = rustix::net::recv(&*stream, &mut kind, rustix::net::RecvFlags::PEEK)
             .ok()?
             .0;
-        if peeked == 1 && kind[0] == sereno_control::PASTE_NOTICE {
-            return Some(self.take_paste_notice(pid, &expected, stream));
-        }
         if peeked == 1 && kind[0] == sereno_control::CONTEXT_REQUEST {
             use std::io::Read;
             let mut frame = [0; sereno_control::KEYGRIP_FRAME_LEN];
             stream.read_exact(&mut frame).ok()?;
-            if Keygrip::parse(&frame[1..]).as_ref() != Some(&expected) {
+            let asked = Keygrip::parse(&frame[1..])?;
+            let known = lock(&self.state).launched.get(&pid).cloned();
+            // A pinentry the agent did not announce is the one of an ssh request, if one waits
+            // for the key it asks about. Its first frame is this one.
+            if known.as_ref() != Some(&asked)
+                && (known.is_some() || !self.adopt_ssh_pinentry(pid, &asked))
+            {
                 return Some(Reply::Rejected);
             }
             let state = lock(&self.state);
-            if state.launched.get(&pid) == Some(&expected)
+            if state.launched.get(&pid) == Some(&asked)
                 && let Some(context) = state.contexts.get(&pid)
             {
                 let _ = context.write_to(stream);
             }
             return None;
+        }
+        let expected = lock(&self.state).launched.get(&pid).cloned();
+        let Some(expected) = expected else {
+            return Some(Reply::Rejected);
+        };
+        if peeked == 1 && kind[0] == sereno_control::PASTE_NOTICE {
+            return Some(self.take_paste_notice(pid, &expected, stream));
         }
         let pending = match sereno_control::read_pending_pin(stream) {
             Ok(pending) => pending,

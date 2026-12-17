@@ -32,8 +32,9 @@ another process listens on an enabled path, and removes a stale socket file.\n\
   --enable-browser-socket     offer the browser socket (agent-browser-socket) for a tool that opens it\n\
                               directly, with the same restrictions as the extra socket\n\
   --enable-ssh-socket         offer the ssh socket (agent-ssh-socket), the path SSH_AUTH_SOCK points\n\
-                              at. It lists keys; every other ssh-agent request is refused. The agent's\n\
-                              own ssh socket exists only inside its namespace, behind the Gate\n\
+                              at. It lists keys and signs, through the Access PIN, only with keys the\n\
+                              agent lists as ssh keys; every other ssh-agent request is refused.\n\
+                              The agent's own ssh socket exists only inside its namespace\n\
 \n\
 Audit: every decision (key use allowed or denied, blocked command, Lockout, paste into the\n\
 passphrase dialog) is written to the systemd journal of the user, without secrets.\n\

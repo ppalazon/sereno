@@ -6,17 +6,29 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use sereno_assuan::{AgentClient, Outcome};
 use sereno_control::Keygrip;
 
 use crate::Error;
+use crate::fingerprint::ssh_fingerprint;
+use crate::ssh;
 use crate::sys::{self, Isolation, SpawnError, SpawnRequest};
 
 /// File name of the agent's socket inside its private directory.
 const AGENT_SOCKET_NAME: &str = "S.gpg-agent";
 /// File name of the agent's ssh socket in the same directory.
 const AGENT_SSH_SOCKET_NAME: &str = "S.gpg-agent.ssh";
+
+/// How long the Gate's own questions to the agent may take. They must not hold maintenance or
+/// shutdown hostage to a stalled agent or its pinentry. Client operations use their own separate
+/// connections.
+const OWN_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How long the questions about a client's ssh key may take. The client waits for them, and a
+/// stalled agent must not hold its connection for ever.
+const SSH_KEY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How to start the agent.
 #[derive(Debug, Clone)]
@@ -190,38 +202,81 @@ impl AgentLink {
         self.pid
     }
 
-    fn connect(
-        &self,
-    ) -> Result<AgentClient<std::io::BufReader<UnixStream>, UnixStream>, sereno_assuan::Error> {
-        // A full Unix listener backlog must fail immediately rather than block connect.
+    /// Connects to `name` in the agent's socket directory. A full Unix listener backlog must
+    /// fail immediately rather than block connect, and a stalled agent must not hold the caller
+    /// for longer than `timeout`.
+    fn stream(&self, name: &str, timeout: Duration) -> io::Result<UnixStream> {
         let socket = rustix::net::socket_with(
             rustix::net::AddressFamily::UNIX,
             rustix::net::SocketType::STREAM,
             rustix::net::SocketFlags::NONBLOCK | rustix::net::SocketFlags::CLOEXEC,
             None,
-        )
-        .map_err(io::Error::from)?;
+        )?;
         let address = rustix::net::SocketAddrUnix::new(format!(
-            "/proc/self/fd/{}/{AGENT_SOCKET_NAME}",
+            "/proc/self/fd/{}/{name}",
             self.socket_dir.as_raw_fd()
-        ))
-        .map_err(io::Error::from)?;
-        rustix::net::connect(&socket, &address).map_err(io::Error::from)?;
+        ))?;
+        rustix::net::connect(&socket, &address)?;
         let stream = UnixStream::from(socket);
         stream.set_nonblocking(false)?;
-        // Gate-owned commands must not hold maintenance or shutdown hostage to a stalled
-        // agent or its pinentry. Client operations use their own separate connections.
-        let timeout = Some(std::time::Duration::from_secs(1));
-        stream.set_read_timeout(timeout)?;
-        stream.set_write_timeout(timeout)?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
+        Ok(stream)
+    }
+
+    fn connect(
+        &self,
+        timeout: Duration,
+    ) -> Result<AgentClient<std::io::BufReader<UnixStream>, UnixStream>, sereno_assuan::Error> {
+        let stream = self.stream(AGENT_SOCKET_NAME, timeout)?;
         let mut client = AgentClient::new(std::io::BufReader::new(stream.try_clone()?), stream);
         client.read_greeting()?;
         Ok(client)
     }
 
+    /// Whether `blob` is one of the public keys in the agent's own answer to the ssh request
+    /// identities message (`sshcontrol`, `Use-for-ssh` or a card key).
+    pub(crate) fn lists_ssh_key(&self, blob: &[u8]) -> io::Result<bool> {
+        let mut stream = self.stream(AGENT_SSH_SOCKET_NAME, SSH_KEY_TIMEOUT)?;
+        ssh::write_frame(&mut stream, &[ssh::REQUEST_IDENTITIES])?;
+        let mut answer = Vec::new();
+        if !ssh::read_frame(&mut stream, ssh::MAX_REPLY, &mut answer)? {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        ssh::identities_hold(&answer, blob).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "malformed identities answer")
+        })
+    }
+
+    /// The keygrip of the ssh key with the public key `blob`, from the agent's own listing of
+    /// ssh keys (`KEYINFO --list --with-ssh --ssh-fpr=sha256`), matched on the SHA-256
+    /// fingerprint of the blob. `Ok(None)` when no listed key has it.
+    pub(crate) fn ssh_keygrip(&self, blob: &[u8]) -> Result<Option<Keygrip>, sereno_assuan::Error> {
+        let wanted = ssh_fingerprint(blob);
+        let mut client = self.connect(SSH_KEY_TIMEOUT)?;
+        let reply = client.request("KEYINFO", b"--list --with-ssh --ssh-fpr=sha256")?;
+        match reply.outcome {
+            Outcome::Ok => {}
+            Outcome::Err(code) => return Err(sereno_assuan::Error::Refused(code)),
+        }
+        // `KEYINFO <grip> <type> <serialno> <idstr> <cached> <protection> <fpr> <ttl> <flags>`;
+        // a key that is not an ssh key has `-` for the fingerprint.
+        Ok(reply
+            .status
+            .iter()
+            .filter(|(keyword, _)| keyword == "KEYINFO")
+            .find_map(|(_, text)| {
+                let mut fields = text.split(|&b| b == b' ');
+                let keygrip = fields.next()?;
+                (fields.nth(5)? == wanted.as_bytes())
+                    .then(|| Keygrip::parse(keygrip))
+                    .flatten()
+            }))
+    }
+
     /// `KEYINFO` for `keygrip`. `Ok(None)` when the agent does not know the key.
     pub fn key_info(&self, keygrip: &Keygrip) -> Result<Option<KeyInfo>, sereno_assuan::Error> {
-        let mut client = self.connect()?;
+        let mut client = self.connect(OWN_TIMEOUT)?;
         let reply = client.request("KEYINFO", keygrip.as_str().as_bytes())?;
         match reply.outcome {
             Outcome::Ok => {}
@@ -252,7 +307,7 @@ impl AgentLink {
     /// `RELOADAGENT` is no substitute: it re-reads the configuration and drops the agent's command
     /// line (pinentry program, no loopback, cache lifetimes).
     pub fn clear_passphrase(&self, keygrip: &Keygrip) -> Result<(), sereno_assuan::Error> {
-        let mut client = self.connect()?;
+        let mut client = self.connect(OWN_TIMEOUT)?;
         let params = format!("--mode=normal {keygrip}");
         match client
             .request("CLEAR_PASSPHRASE", params.as_bytes())?

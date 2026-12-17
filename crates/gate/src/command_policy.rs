@@ -48,18 +48,31 @@
 //! | Message type | Action |
 //! |---|---|
 //! | 11 request identities, nothing after the type | forwarded unchanged |
-//! | every other type 0 to 255: 13 sign request (for now), add (17, 25), remove (18, 19), lock and unlock (22, 23), every extension (27), unlisted types | the one-byte `SSH_AGENT_FAILURE`; the connection stays open |
+//! | 13 sign request | **gated** as `authenticate`, when every check below holds; otherwise the one-byte `SSH_AGENT_FAILURE` |
+//! | every other type 0 to 255: add (17, 25), remove (18, 19), lock and unlock (22, 23), every extension (27), unlisted types | the one-byte `SSH_AGENT_FAILURE`; the connection stays open |
 //!
 //! A request identities frame with bytes after its type is not what a client sends and not
 //! forwarded: the agent ignores them, and the Gate forwards only text it understood.
+//!
+//! The agent's ssh handler signs with any key in its store when the client names the public key:
+//! it checks neither `sshcontrol` nor `Use-for-ssh`. So an `OpenPGP` signing key could sign bytes a
+//! client chose. A sign request is therefore forwarded only if all of this holds:
+//!
+//! 1. It is exactly a key blob, the data and the flags. The Gate does not read the flags: the
+//!    agent takes `0x02` and `0x04` for RSA and refuses every other bit.
+//! 2. The blob equals one in the agent's own answer to request identities.
+//! 3. The agent's `KEYINFO --list --with-ssh --ssh-fpr=sha256` has a key with the `SHA256:`
+//!    fingerprint of the blob. That is the keygrip.
+//! 4. The [`GateDecision`] allows the operation `authenticate` with that keygrip, for this
+//!    Requester and Socket. It runs before the request reaches the agent, so a refusal never lets
+//!    the agent open a passphrase dialog.
 //!
 //! The agent parses its input more leniently than the Gate: it skips leading spaces, accepts
 //! `--name` and `name = value`. The policy accepts exactly one spelling of everything it forwards,
 //! so that the text it checked is the text the agent acts on.
 
-use std::sync::Arc;
-
 use std::os::unix::net::UnixStream;
+use std::sync::{Arc, OnceLock};
 
 use sereno_assuan::{Code, ErrorCode, Outcome, Source};
 use sereno_control::{Keygrip, SocketKind};
@@ -72,6 +85,7 @@ use crate::policy::{
     Verdict,
 };
 use crate::requester::Requester;
+use crate::ssh;
 
 const SOURCE: Source = Source::GPG_AGENT;
 
@@ -81,6 +95,7 @@ const UNKNOWN_OPTION: ErrorCode = ErrorCode::new(SOURCE, Code::UNKNOWN_OPTION);
 const NOT_SUPPORTED: ErrorCode = ErrorCode::new(SOURCE, Code::NOT_SUPPORTED);
 const NO_PIN_ENTRY: ErrorCode = ErrorCode::new(SOURCE, Code::NO_PIN_ENTRY);
 const BAD_PARAMETER: ErrorCode = ErrorCode::new(SOURCE, Code::ASS_PARAMETER);
+const GENERAL: ErrorCode = ErrorCode::new(SOURCE, Code::GENERAL);
 
 /// Commands the policy refuses with "forbidden" instead of "unknown command". Refusing is the
 /// default for every other name too; this list only keeps the answer for commands the agent
@@ -152,24 +167,41 @@ pub enum GatedOperation {
     Sign,
     /// `PKDECRYPT`: decrypt with a secret key.
     Decrypt,
+    /// An ssh sign request: prove who the user is to a server. It is no signature on a document,
+    /// and the user must not take it for one.
+    Authenticate,
 }
 
 impl GatedOperation {
-    /// The operation as a person and the dialog helper name it: `sign` or `decrypt`.
+    /// The operation as the journal and the dialog helper name it: `sign`, `decrypt` or
+    /// `authenticate`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Sign => "sign",
             Self::Decrypt => "decrypt",
+            Self::Authenticate => "authenticate",
         }
     }
 
-    /// The Assuan command that asks for it.
+    /// The operation as a dialog shows it: `authenticate (ssh)` says what protocol it is, so
+    /// that it is never mistaken for signing a document.
+    #[must_use]
+    pub const fn describe(self) -> &'static str {
+        match self {
+            Self::Sign => "sign",
+            Self::Decrypt => "decrypt",
+            Self::Authenticate => "authenticate (ssh)",
+        }
+    }
+
+    /// The request that asks for it: an Assuan command, or the ssh-agent message.
     #[must_use]
     pub const fn command_name(self) -> &'static str {
         match self {
             Self::Sign => "PKSIGN",
             Self::Decrypt => "PKDECRYPT",
+            Self::Authenticate => "SSH_AGENTC_SIGN_REQUEST",
         }
     }
 }
@@ -244,6 +276,9 @@ pub struct CommandPolicy {
     display: DisplayEnv,
     decision: Arc<dyn GateDecision>,
     audit: Arc<dyn Audit>,
+    /// The Gate's own link to the agent, for the questions about a client's ssh key. Shared by
+    /// every clone: the Gate hands it over once, when the agent runs.
+    agent: Arc<OnceLock<AgentLink>>,
 }
 
 impl std::fmt::Debug for CommandPolicy {
@@ -265,6 +300,7 @@ impl CommandPolicy {
             display,
             decision: Arc::new(ForwardGated),
             audit: Arc::new(NoAudit),
+            agent: Arc::default(),
         }
     }
 
@@ -301,10 +337,12 @@ impl Policy for CommandPolicy {
             policy: self.clone(),
             requester: peer.requester.clone(),
             socket: peer.socket,
+            in_flight: None,
         })
     }
 
     fn agent_ready(&self, agent: AgentLink) {
+        let _ = self.agent.set(agent.clone());
         self.decision.agent_ready(agent);
     }
 
@@ -317,38 +355,129 @@ impl Policy for CommandPolicy {
     }
 }
 
-/// `SSH_AGENTC_REQUEST_IDENTITIES`: list the keys.
-const SSH_REQUEST_IDENTITIES: u8 = 11;
-
 /// One client connection on the ssh Socket under the [`CommandPolicy`].
 struct SshSession {
     policy: CommandPolicy,
     requester: Requester,
     socket: SocketKind,
+    /// The sign request the agent is working on.
+    in_flight: Option<GatedRequest>,
+}
+
+impl Drop for SshSession {
+    fn drop(&mut self) {
+        if let Some(request) = self.in_flight.take() {
+            self.policy.decision.abandoned(&request);
+        }
+    }
+}
+
+impl SshSession {
+    /// The one-byte failure, journaled.
+    fn refuse(&self, request: &SshRequest<'_>) -> SshVerdict {
+        self.policy.audit.record(&AuditEvent::Blocked {
+            requester: self.requester.to_string(),
+            socket: self.socket,
+            command: format!("ssh-agent request {}", request.kind),
+            option: None,
+            action: Blocked::SshFailure,
+        });
+        SshVerdict::Failure
+    }
+
+    /// The checks of a sign request. `None` when it fails one before the decision: it is not
+    /// whole, or the key is not one the agent lists as an ssh key, or the Gate cannot ask the
+    /// agent. `Some` is the decision, already journaled.
+    fn sign(&mut self, body: &[u8]) -> Option<SshVerdict> {
+        let blob = ssh::sign_request_blob(body)?;
+        let agent = self.policy.agent.get()?;
+        if !agent.lists_ssh_key(blob).ok()? {
+            return None;
+        }
+        let keygrip = agent.ssh_keygrip(blob).ok()??;
+        let request = GatedRequest {
+            operation: GatedOperation::Authenticate,
+            keygrip: Some(keygrip),
+            requester: self.requester.clone(),
+            socket: self.socket,
+            description: String::new(),
+        };
+        let verdict = match self.policy.display.check() {
+            Ok(()) => self.policy.decision.decide(&request),
+            Err(e) => Verdict::DenyWith(NO_PIN_ENTRY, display_reason(&e)),
+        };
+        audit_decision(self.policy.audit.as_ref(), &request, verdict);
+        Some(if verdict == Verdict::Forward {
+            self.in_flight = Some(request);
+            SshVerdict::Forward
+        } else {
+            SshVerdict::Failure
+        })
+    }
 }
 
 impl SshSessionPolicy for SshSession {
     fn check(&mut self, request: &SshRequest<'_>) -> SshVerdict {
-        let verdict = classify_ssh(request);
-        if verdict == SshVerdict::Failure {
-            self.policy.audit.record(&AuditEvent::Blocked {
-                requester: self.requester.to_string(),
-                socket: self.socket,
-                command: format!("ssh-agent request {}", request.kind),
-                option: None,
-                action: Blocked::SshFailure,
-            });
+        match (request.kind, request.body) {
+            (ssh::REQUEST_IDENTITIES, []) => SshVerdict::Forward,
+            (ssh::SIGN_REQUEST, body) => self.sign(body).unwrap_or_else(|| self.refuse(request)),
+            _ => self.refuse(request),
         }
-        verdict
+    }
+
+    fn completed(&mut self, request: &SshRequest<'_>, reply: &[u8]) {
+        if request.kind != ssh::SIGN_REQUEST {
+            return;
+        }
+        if let Some(request) = self.in_flight.take() {
+            let outcome = if reply.first() == Some(&ssh::SIGN_RESPONSE) {
+                Outcome::Ok
+            } else {
+                Outcome::Err(GENERAL)
+            };
+            self.policy.decision.completed(&request, outcome);
+        }
     }
 }
 
-/// The ssh allowlist: listing, and nothing else.
-fn classify_ssh(request: &SshRequest<'_>) -> SshVerdict {
-    match (request.kind, request.body) {
-        (SSH_REQUEST_IDENTITIES, []) => SshVerdict::Forward,
-        _ => SshVerdict::Failure,
-    }
+/// Records what became of a command that uses a key.
+fn audit_decision(audit: &dyn Audit, request: &GatedRequest, verdict: Verdict) {
+    let requester = request.requester.to_string();
+    let socket = request.socket;
+    let operation = request.operation;
+    let keygrip = request.keygrip.clone();
+    let event = match verdict {
+        Verdict::Forward => AuditEvent::Allowed {
+            requester,
+            socket,
+            operation,
+            keygrip,
+        },
+        Verdict::Deny(code) => AuditEvent::Denied {
+            requester,
+            socket,
+            operation,
+            keygrip,
+            code,
+            reason: None,
+        },
+        Verdict::DenyWith(code, why) => AuditEvent::Denied {
+            requester,
+            socket,
+            operation,
+            keygrip,
+            code,
+            reason: Some(why.to_owned()),
+        },
+        Verdict::Swallow => AuditEvent::Blocked {
+            requester,
+            socket,
+            command: operation.command_name().to_owned(),
+            option: None,
+            action: Blocked::Dropped,
+        },
+    };
+    audit.record(&event);
 }
 
 /// One client connection under the [`CommandPolicy`].
@@ -393,46 +522,6 @@ impl CommandSession {
             option,
             action,
         });
-    }
-
-    /// Records what became of a command that uses a key.
-    fn audit_decision(&self, request: &GatedRequest, verdict: Verdict) {
-        let requester = request.requester.to_string();
-        let socket = request.socket;
-        let operation = request.operation;
-        let keygrip = request.keygrip.clone();
-        let event = match verdict {
-            Verdict::Forward => AuditEvent::Allowed {
-                requester,
-                socket,
-                operation,
-                keygrip,
-            },
-            Verdict::Deny(code) => AuditEvent::Denied {
-                requester,
-                socket,
-                operation,
-                keygrip,
-                code,
-                reason: None,
-            },
-            Verdict::DenyWith(code, why) => AuditEvent::Denied {
-                requester,
-                socket,
-                operation,
-                keygrip,
-                code,
-                reason: Some(why.to_owned()),
-            },
-            Verdict::Swallow => AuditEvent::Blocked {
-                requester,
-                socket,
-                command: operation.command_name().to_owned(),
-                option: None,
-                action: Blocked::Dropped,
-            },
-        };
-        self.policy.audit.record(&event);
     }
 }
 
@@ -480,7 +569,7 @@ impl SessionPolicy for CommandSession {
                     Ok(()) => self.policy.decision.decide(&request),
                     Err(e) => Verdict::DenyWith(NO_PIN_ENTRY, display_reason(&e)),
                 };
-                self.audit_decision(&request, verdict);
+                audit_decision(self.policy.audit.as_ref(), &request, verdict);
                 if verdict == Verdict::Forward {
                     self.in_flight = Some(request);
                 }

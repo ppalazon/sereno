@@ -35,7 +35,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use sereno_gate::{CommandPolicy, SocketKind};
+use sereno_gate::{CommandPolicy, DisplayEnv, Policy, SocketKind};
 
 use super::{Client, Launcher, RunningGate, TempDir, TestHome, Xvfb, wait_for};
 
@@ -801,7 +801,23 @@ impl Fixture {
     /// `None` after a visible skip when a prerequisite is missing: `gpg-agent`, or `Xvfb` (a
     /// request that uses a key fails closed without a display).
     pub fn start(test: &str, sockets: &[SocketKind]) -> Option<Self> {
-        let home = TestHome::with_key();
+        Self::start_in(test, sockets, TestHome::with_key())
+    }
+
+    /// [`start`](Self::start) over the keys of `home`.
+    pub fn start_in(test: &str, sockets: &[SocketKind], home: TestHome) -> Option<Self> {
+        Self::start_with_policy(test, sockets, home, |display| {
+            Arc::new(CommandPolicy::new(display.clone()))
+        })
+    }
+
+    /// [`start_in`](Self::start_in) with the Gate running `policy`, which is given the display.
+    pub fn start_with_policy(
+        test: &str,
+        sockets: &[SocketKind],
+        home: TestHome,
+        policy: impl FnOnce(&DisplayEnv) -> Arc<dyn Policy>,
+    ) -> Option<Self> {
         let reference = ReferenceAgent::start(test, sockets, &home)?;
         let Some(display) = Xvfb::start() else {
             // `Xvfb::start` has said so already.
@@ -824,7 +840,7 @@ impl Fixture {
                 }
             }
         }
-        let policy = Arc::new(CommandPolicy::new(display.env()));
+        let policy = policy(&display.env());
         let gate = RunningGate::start_with(config, Launcher::Unisolated, policy).unwrap();
         Some(Self {
             home,
@@ -833,6 +849,13 @@ impl Fixture {
             grips,
             _display: display,
         })
+    }
+
+    /// Takes every key off the ssh listing, on both sides. The keys stay in the key store: they
+    /// are `OpenPGP` keys only.
+    pub fn unlist_for_ssh(&self) {
+        self.reference.list_for_ssh("");
+        fs::write(self.home.home.join("sshcontrol"), "").unwrap();
     }
 
     /// The runner for the Socket `socket`, which both sides must offer.

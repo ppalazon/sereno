@@ -13,15 +13,29 @@
 //! - A reply of the agent longer than [`MAX_REPLY`] ends the connection. OpenSSH refuses such a
 //!   reply too.
 //!
-//! The policy sees one request at a time ([`SshRequest`]) and answers with a [`SshVerdict`]. The
-//! relay does the framing; what a message type means is the policy's business. A new message
-//! type (signing, next) is a new arm in the policy and, if it needs the agent's answer, a hook
-//! next to the verdict, not a change to the framing.
+//! The policy sees one request at a time ([`SshRequest`]) and answers with a [`SshVerdict`], and
+//! is told the agent's reply to a request it forwarded
+//! ([`SshSessionPolicy::completed`](crate::SshSessionPolicy::completed)). The relay does the
+//! framing; what a message type means is the policy's business. A new message type is a new arm
+//! in the policy, not a change to the framing. What the policy reads inside the messages it
+//! knows is here: the strings of a sign request and of an identities answer.
 
 use std::io::{self, Read, Write};
 
 /// `SSH_AGENT_FAILURE`.
 pub(crate) const FAILURE: u8 = 5;
+
+/// `SSH_AGENTC_REQUEST_IDENTITIES`: list the keys.
+pub(crate) const REQUEST_IDENTITIES: u8 = 11;
+
+/// `SSH_AGENT_IDENTITIES_ANSWER`.
+pub(crate) const IDENTITIES_ANSWER: u8 = 12;
+
+/// `SSH_AGENTC_SIGN_REQUEST`.
+pub(crate) const SIGN_REQUEST: u8 = 13;
+
+/// `SSH_AGENT_SIGN_RESPONSE`.
+pub(crate) const SIGN_RESPONSE: u8 = 14;
 
 /// The most bytes the Gate reads for one request frame (type and message).
 pub(crate) const MAX_REQUEST: usize = 64 * 1024;
@@ -88,6 +102,40 @@ pub(crate) fn read_frame(
     } else {
         Err(FrameError::Truncated)
     }
+}
+
+/// An ssh-agent string at the start of `input` (a 4-byte big-endian length and that many bytes),
+/// and what follows it.
+fn take_string(input: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (length, rest) = input.split_first_chunk::<4>()?;
+    let length = usize::try_from(u32::from_be_bytes(*length)).ok()?;
+    rest.split_at_checked(length)
+}
+
+/// The public key blob a sign request names. `body` is what follows the type byte: the blob, the
+/// data and the 4-byte flags, and nothing else. `None` for anything that is not exactly that.
+pub(crate) fn sign_request_blob(body: &[u8]) -> Option<&[u8]> {
+    let (blob, rest) = take_string(body)?;
+    let (_data, flags) = take_string(rest)?;
+    (flags.len() == 4).then_some(blob)
+}
+
+/// Whether the identities answer `answer` (the whole frame payload, type byte included) holds the
+/// public key `blob`. `None` when `answer` is not a well-formed identities answer.
+pub(crate) fn identities_hold(answer: &[u8], blob: &[u8]) -> Option<bool> {
+    let (&kind, rest) = answer.split_first()?;
+    if kind != IDENTITIES_ANSWER {
+        return None;
+    }
+    let (count, mut rest) = rest.split_first_chunk::<4>()?;
+    let mut found = false;
+    for _ in 0..u32::from_be_bytes(*count) {
+        let (key, after) = take_string(rest)?;
+        let (_comment, after) = take_string(after)?;
+        found |= key == blob;
+        rest = after;
+    }
+    rest.is_empty().then_some(found)
 }
 
 /// Writes `payload` as one frame, in one write.

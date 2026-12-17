@@ -114,6 +114,11 @@ pub trait SshSessionPolicy: Send {
     /// Decides what happens to `request`. Called in the order the peer sent them, and only for
     /// whole frames that have a type.
     fn check(&mut self, request: &SshRequest<'_>) -> SshVerdict;
+
+    /// The agent's whole answer to a `request` the policy forwarded: the message type and the
+    /// message. Called before the peer gets it, so whatever the policy records is in place by the
+    /// time the peer acts on it.
+    fn completed(&mut self, _request: &SshRequest<'_>, _reply: &[u8]) {}
 }
 
 /// Forwards every command. Only for tests of the relay: it ships with no policy at all.

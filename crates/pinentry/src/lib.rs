@@ -6,7 +6,8 @@
 //! Behind the Gate, the first dialog for a key also takes the **Access PIN**. The pinentry hands
 //! it to the Gate over the control socket ([`PendingPinSink`]) before it returns the passphrase to
 //! the agent; if the Gate does not take it, the agent gets an error and nothing is unlocked. The
-//! PIN is tied to the keygrip the agent names with `SETKEYINFO`.
+//! PIN is tied to the keygrip the agent names with `SETKEYINFO`: `n/<keygrip>` for a request on
+//! the standard socket, `s/<keygrip>` for an ssh signature.
 //!
 //! What the agent sends is untrusted text: it is shown, labelled as untrusted, and never decides
 //! where the dialog appears. The display comes from this process's own environment only, so a
@@ -135,7 +136,7 @@ impl<P: PromptProvider> Prompter<P> {
     }
 }
 
-/// The key the agent named with `SETKEYINFO n/<keygrip>`.
+/// The key the agent named with `SETKEYINFO n/<keygrip>`, or `s/<keygrip>` for an ssh signature.
 fn key_info_grip(request: &PinentryRequest) -> Option<Keygrip> {
     request
         .key_info

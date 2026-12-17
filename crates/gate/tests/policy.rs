@@ -625,7 +625,7 @@ impl GateDecision for DenyDecrypt {
     fn decide(&self, request: &GatedRequest) -> Verdict {
         self.0.seen.lock().unwrap().push(request.operation);
         match request.operation {
-            GatedOperation::Sign => Verdict::Forward,
+            GatedOperation::Sign | GatedOperation::Authenticate => Verdict::Forward,
             GatedOperation::Decrypt => Verdict::DenyWith(
                 sereno_assuan::ErrorCode::new(
                     sereno_assuan::Source::GPG_AGENT,
