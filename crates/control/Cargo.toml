@@ -1,0 +1,13 @@
+[package]
+name = "sp-control"
+description = "Wire format of the Gate's private control socket: the pinentry sends the pending Access PIN."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+sp-secmem = { path = "../secmem" }
+
+[lints]
+workspace = true

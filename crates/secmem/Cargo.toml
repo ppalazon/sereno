@@ -6,5 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+test-support = []
+
 [lints]
 workspace = true
+
+[dependencies]
+libc = "0.2"
