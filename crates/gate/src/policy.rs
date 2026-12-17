@@ -1,0 +1,106 @@
+//! The seam where the command policy plugs into the relay.
+//!
+//! The relay asks the policy about every command a peer sends before the command reaches the
+//! agent. [`CommandPolicy`](crate::CommandPolicy) is the policy the Gate ships.
+
+use std::os::unix::net::UnixStream;
+
+use sp_assuan::{ErrorCode, Outcome};
+
+use crate::agent::AgentLink;
+use crate::requester::Requester;
+
+/// A command as the peer sent it. The parameters are still percent-escaped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Command<'a> {
+    /// The command name, upper case.
+    pub name: &'a str,
+    /// The escaped parameters, as on the wire.
+    pub params: &'a [u8],
+}
+
+/// What the relay does with a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Send it to the agent and relay the reply.
+    Forward,
+    /// Answer `OK` to the peer and do not send anything to the agent.
+    Swallow,
+    /// Answer `ERR` with this code and do not send anything to the agent.
+    Deny(ErrorCode),
+    /// Like [`Deny`](Self::Deny), with a description of the reason instead of the code's
+    /// standard text.
+    DenyWith(ErrorCode, &'static str),
+}
+
+/// What the operating system says about the process on the other end of a socket
+/// (`SO_PEERCRED`). The process cannot lie about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerCred {
+    /// The process ID.
+    pub pid: u32,
+    /// The user ID.
+    pub uid: u32,
+}
+
+/// A connected client, as the Gate resolved it when the connection was accepted.
+#[derive(Debug, Clone)]
+pub struct Peer {
+    /// The connecting process.
+    pub cred: PeerCred,
+    /// The program on whose behalf it connects.
+    pub requester: Requester,
+}
+
+/// Creates the per-connection state of the policy.
+pub trait Policy: Send + Sync {
+    /// Called once for each accepted connection.
+    fn open_session(&self, peer: &Peer) -> Box<dyn SessionPolicy>;
+
+    /// Called once, when the agent runs and before the first connection. `agent` reaches the
+    /// agent for the Gate's own questions.
+    fn agent_ready(&self, _agent: AgentLink) {}
+
+    /// Runs on the Gate's idle poll tick, including when no client connects. Implementations
+    /// must bound their work so socket service and shutdown remain responsive.
+    fn maintain(&self) {}
+
+    /// Called for each connection to the Gate's private control socket. The policy owns the
+    /// stream; dropping it refuses the connection. The default refuses.
+    fn control_connection(&self, _peer: PeerCred, _stream: UnixStream) {}
+}
+
+/// The policy's view of one connection.
+pub trait SessionPolicy: Send {
+    /// Decides what happens to `command`. Called in the order the peer sent them.
+    fn check(&mut self, command: &Command<'_>) -> Verdict;
+
+    /// The agent started a pinentry for the command in flight. `pid` is the pinentry's process
+    /// ID as the pinentry itself reported it. The relay answers the agent's inquiry; the peer
+    /// never sees it.
+    fn pinentry_launched(&mut self, _pid: u32) {}
+
+    /// The agent's final answer to a forwarded `command`. Called before the peer gets that
+    /// answer, so whatever the policy records is in place by the time the peer acts on it.
+    fn completed(&mut self, _command: &Command<'_>, _outcome: Outcome) {}
+}
+
+/// Forwards every command. Only for tests of the relay: it ships with no policy at all.
+#[cfg(any(test, feature = "unisolated-agent"))]
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AllowAll;
+
+#[cfg(any(test, feature = "unisolated-agent"))]
+impl Policy for AllowAll {
+    fn open_session(&self, _peer: &Peer) -> Box<dyn SessionPolicy> {
+        Box::new(Self)
+    }
+}
+
+#[cfg(any(test, feature = "unisolated-agent"))]
+impl SessionPolicy for AllowAll {
+    fn check(&mut self, _command: &Command<'_>) -> Verdict {
+        Verdict::Forward
+    }
+}

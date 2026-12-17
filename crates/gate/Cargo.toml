@@ -6,9 +6,29 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[lib]
+name = "sp_gate"
+path = "src/lib.rs"
+
 [[bin]]
 name = "sp-gate"
 path = "src/main.rs"
+
+[features]
+# Launches the agent without namespaces. Only for tests: the shipping binary is
+# built without it, and nothing in `main.rs` could reach it.
+unisolated-agent = []
+
+[dependencies]
+libc = "0.2"
+rustix = { version = "1.1", features = ["event", "net"] }
+sp-assuan = { path = "../assuan" }
+sp-control = { path = "../control" }
+sp-secmem = { path = "../secmem" }
+
+[dev-dependencies]
+# Enables the feature above for `cargo test` only.
+sp-gate = { path = ".", features = ["unisolated-agent"] }
 
 [lints]
 workspace = true

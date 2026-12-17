@@ -1,0 +1,200 @@
+//! The journal writer, as `journald` sees it: a datagram socket that receives one native-protocol
+//! entry per event. The test binds a socket of its own where the real journal would be.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+mod common;
+
+use std::collections::HashMap;
+use std::os::unix::net::UnixDatagram;
+use std::time::Duration;
+
+use common::TempDir;
+use sp_assuan::{Code, ErrorCode, Source};
+use sp_control::Keygrip;
+use sp_gate::{Audit, AuditEvent, Blocked, GatedOperation, Journal};
+
+const GRIP: &str = "D1B10964EEF440C171B08245F67E9240C4DDD145";
+
+/// A stand-in for `journald`.
+struct FakeJournald {
+    _dir: TempDir,
+    socket: UnixDatagram,
+    path: std::path::PathBuf,
+}
+
+impl FakeJournald {
+    fn start() -> Self {
+        let dir = TempDir::new("jrnl");
+        let path = dir.path().join("journal");
+        let socket = UnixDatagram::bind(&path).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        Self {
+            _dir: dir,
+            socket,
+            path,
+        }
+    }
+
+    fn journal(&self) -> Journal {
+        Journal::at(&self.path).unwrap()
+    }
+
+    /// The next entry, as its fields.
+    fn entry(&self) -> HashMap<String, String> {
+        let mut buf = vec![0u8; 65_536];
+        let n = self.socket.recv(&mut buf).expect("an entry");
+        let text = String::from_utf8(buf[..n].to_vec()).unwrap();
+        text.lines()
+            .map(|line| {
+                let (name, value) = line.split_once('=').expect("NAME=value");
+                (name.to_owned(), value.to_owned())
+            })
+            .collect()
+    }
+
+    fn nothing_more(&self) -> bool {
+        let mut buf = [0u8; 16];
+        self.socket.recv(&mut buf).is_err()
+    }
+}
+
+fn grip() -> Keygrip {
+    Keygrip::parse(GRIP.as_bytes()).unwrap()
+}
+
+fn forbidden() -> ErrorCode {
+    ErrorCode::new(Source::GPG_AGENT, Code::FORBIDDEN)
+}
+
+#[test]
+fn every_decision_becomes_an_entry_of_its_own_kind() {
+    let journald = FakeJournald::start();
+    let journal = journald.journal();
+    let requester = "git \u{2190} bash (pid 42)".to_owned();
+    let events = [
+        (
+            AuditEvent::Allowed {
+                requester: requester.clone(),
+                operation: GatedOperation::Sign,
+                keygrip: Some(grip()),
+            },
+            "allowed",
+            "6",
+        ),
+        (
+            AuditEvent::Denied {
+                requester: requester.clone(),
+                operation: GatedOperation::Decrypt,
+                keygrip: Some(grip()),
+                code: forbidden(),
+                reason: Some("Wrong Access PIN".to_owned()),
+            },
+            "denied",
+            "5",
+        ),
+        (
+            AuditEvent::Blocked {
+                requester: requester.clone(),
+                command: "GET_PASSPHRASE".to_owned(),
+                option: None,
+                action: Blocked::Refused(forbidden()),
+            },
+            "blocked",
+            "5",
+        ),
+        (
+            AuditEvent::Lockout {
+                requester: requester.clone(),
+                keygrip: grip(),
+            },
+            "lockout",
+            "4",
+        ),
+        (
+            AuditEvent::Paste {
+                requester: Some(requester.clone()),
+                keygrip: grip(),
+            },
+            "paste",
+            "6",
+        ),
+    ];
+    for (event, kind, priority) in &events {
+        journal.record(event);
+        let entry = journald.entry();
+        assert_eq!(entry["SP_EVENT"], *kind);
+        assert_eq!(entry["PRIORITY"], *priority, "{kind}");
+        assert_eq!(entry["SYSLOG_IDENTIFIER"], "sp-gate");
+        assert!(entry["MESSAGE"].contains(kind), "{kind}: {entry:?}");
+        assert_eq!(entry["SP_REQUESTER"], requester);
+    }
+    assert!(journald.nothing_more());
+}
+
+#[test]
+fn an_entry_says_who_what_and_which_key() {
+    let journald = FakeJournald::start();
+    let journal = journald.journal();
+    journal.record(&AuditEvent::Denied {
+        requester: "git (pid 7)".to_owned(),
+        operation: GatedOperation::Decrypt,
+        keygrip: Some(grip()),
+        code: forbidden(),
+        reason: Some("Wrong Access PIN".to_owned()),
+    });
+    let entry = journald.entry();
+    assert_eq!(entry["SP_OPERATION"], "decrypt");
+    assert_eq!(entry["SP_KEYGRIP"], GRIP);
+    assert_eq!(entry["SP_ERROR_CODE"], forbidden().raw().to_string());
+    assert_eq!(entry["SP_REASON"], "Wrong Access PIN");
+
+    journal.record(&AuditEvent::Blocked {
+        requester: "git (pid 7)".to_owned(),
+        command: "OPTION".to_owned(),
+        option: Some("putenv".to_owned()),
+        action: Blocked::Dropped,
+    });
+    let entry = journald.entry();
+    assert_eq!(entry["SP_COMMAND"], "OPTION");
+    assert_eq!(entry["SP_OPTION"], "putenv");
+    assert_eq!(entry["SP_ACTION"], "dropped");
+}
+
+#[test]
+fn text_chosen_by_a_process_cannot_forge_a_field_or_an_entry() {
+    let journald = FakeJournald::start();
+    let journal = journald.journal();
+    journal.record(&AuditEvent::Blocked {
+        requester: "evil\nSP_EVENT=allowed\nPRIORITY=0\u{202e}".to_owned(),
+        command: "X\nMESSAGE=forged".to_owned(),
+        option: Some("a".repeat(10_000)),
+        action: Blocked::Dropped,
+    });
+    // One datagram, one entry, one of each name.
+    let mut buf = vec![0u8; 65_536];
+    let n = journald.socket.recv(&mut buf).unwrap();
+    let text = String::from_utf8(buf[..n].to_vec()).unwrap();
+    assert!(n < 2_000, "values are bounded: {n} bytes");
+    for name in ["SP_EVENT=", "PRIORITY=", "MESSAGE="] {
+        let starts = text.lines().filter(|line| line.starts_with(name)).count();
+        assert_eq!(starts, 1, "{name} in {text}");
+    }
+    assert!(text.contains("SP_EVENT=blocked\n"), "{text}");
+    assert!(text.lines().all(|line| line.contains('=')), "{text}");
+    assert!(!text.contains('\u{202e}'));
+    assert!(journald.nothing_more());
+}
+
+#[test]
+fn a_journal_that_is_not_there_does_not_stop_the_gate() {
+    let dir = TempDir::new("nojrnl");
+    let journal = Journal::at(dir.path().join("missing")).unwrap();
+    for _ in 0..3 {
+        journal.record(&AuditEvent::Lockout {
+            requester: "git (pid 7)".to_owned(),
+            keygrip: grip(),
+        });
+    }
+}
