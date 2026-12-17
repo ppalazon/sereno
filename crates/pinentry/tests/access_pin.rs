@@ -1,0 +1,1200 @@
+//! Seam 1: scripted Assuan clients against the real Gate with a real `gpg-agent` behind it, the
+//! real `sp-pinentry` and `sp-pin-prompt` programs, and scripted dialogs standing in for the user.
+//!
+//! Every Requester is a real process. A client is this test binary started again in a helper mode
+//! (`client_process`): started directly it is its own Requester; started under the name `gpg` it
+//! is a GnuPG client, so its Requester is the process that started it; started through `sh` its
+//! Requester is that shell. The agent runs without namespaces (the Gate's test launcher), so these
+//! tests cover the PIN rules, not the isolation.
+#![allow(
+    clippy::assert_is_empty,
+    clippy::doc_markdown,
+    clippy::duration_suboptimal_units,
+    clippy::ignored_unit_patterns,
+    clippy::unused_self,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, OnceLock, mpsc};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use sp_dialog::testing::Xvfb;
+use sp_gate::{
+    AccessConfig, AccessControl, CommandPolicy, DisplayEnv, Error, Gate, GateConfig,
+    HelperPrompter, Keygrip, ManualClock, UnisolatedLauncher,
+};
+
+const PINENTRY: &str = env!("CARGO_BIN_EXE_sp-pinentry");
+const PIN_PROMPT: &str = env!("CARGO_BIN_EXE_sp-pin-prompt");
+const PASSPHRASE: &str = "correct-horse-battery-staple";
+const LOCKED_OUT: &str =
+    "ERR 67108951 Lockout after three wrong Access PINs: the passphrase is needed again";
+const CANCELLED: &str = "ERR 83886179";
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "sp-pin-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A key and its encryption subkey, by keygrip.
+#[derive(Clone)]
+struct Key {
+    primary: String,
+    sub: String,
+}
+
+/// How a client process is started, which decides who its Requester is.
+#[derive(Clone, Copy)]
+enum Via {
+    /// The test binary itself: its own Requester.
+    Direct,
+    /// An executable name with controls and bidi overrides.
+    Hostile,
+    /// A copy named `gpg`: a GnuPG client, so the test process is the Requester.
+    Gpg,
+    /// A `gpg` copy started by a shell: the shell is the Requester.
+    GpgUnderShell,
+    /// A `gpg` copy whose parent has already exited: the chain is broken.
+    GpgOrphan,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    Sign,
+    Decrypt,
+}
+
+struct Env {
+    dir: TempDir,
+    xvfb: Xvfb,
+    gate_socket: PathBuf,
+    runtime_dir: PathBuf,
+    pinentry_script: PathBuf,
+    helper_script: PathBuf,
+    log: PathBuf,
+    keys: Vec<Key>,
+    access: Arc<AccessControl>,
+    clock: Arc<ManualClock>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<Result<(), Error>>>,
+}
+
+fn gpg_home(home: &Path, passphrase: &str, args: &[&str]) -> std::process::Output {
+    Command::new("gpg")
+        .arg("--homedir")
+        .arg(home)
+        .args(["--batch", "--pinentry-mode", "loopback"])
+        .args(["--passphrase", passphrase])
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+fn keys_of(home: &Path) -> Vec<Key> {
+    let out = Command::new("gpg")
+        .arg("--homedir")
+        .arg(home)
+        .args([
+            "--batch",
+            "--with-keygrip",
+            "--with-colons",
+            "--list-secret-keys",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let mut keys: Vec<Key> = Vec::new();
+    let mut expecting = "";
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let kind = line.split(':').next().unwrap();
+        match kind {
+            "sec" => expecting = "primary",
+            "ssb" => expecting = "sub",
+            "grp" => {
+                let grip = line.split(':').nth(9).unwrap().to_owned();
+                match expecting {
+                    "primary" => keys.push(Key {
+                        primary: grip,
+                        sub: String::new(),
+                    }),
+                    "sub" => keys.last_mut().unwrap().sub = grip,
+                    _ => {}
+                }
+                expecting = "";
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(keys.len(), 2, "two keys expected");
+    keys
+}
+
+fn prepare_keys(home: &Path, passphrase: &str) -> Vec<Key> {
+    // Two keys with the same passphrase: the agent unlocks the second with the passphrase of
+    // the first, without a pinentry.
+    for name in ["Key One <one@example.org>", "Key Two <two@example.org>"] {
+        let out = gpg_home(
+            home,
+            passphrase,
+            &["--quick-generate-key", name, "default", "default", "never"],
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let keys = keys_of(home);
+    // The agent gpg started for key generation must not own the socket path.
+    let out = Command::new("gpgconf")
+        .env("GNUPGHOME", home)
+        .args(["--kill", "gpg-agent"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    wait_for(|| !home.join("S.gpg-agent").exists());
+    keys
+}
+
+impl Env {
+    fn start() -> Self {
+        Self::start_with(PASSPHRASE)
+    }
+
+    fn start_with(passphrase: &str) -> Self {
+        Self::start_configured(passphrase, |_| {})
+    }
+
+    fn start_configured(passphrase: &str, configure: impl FnOnce(&mut GateConfig)) -> Self {
+        Self::start_configured_phrase(passphrase, configure, None)
+    }
+
+    fn start_with_phrase(passphrase: &str, phrase: Option<Arc<sp_secmem::SecretBuf>>) -> Self {
+        Self::start_configured_phrase(passphrase, |_| {}, phrase)
+    }
+
+    fn start_configured_phrase(
+        passphrase: &str,
+        configure: impl FnOnce(&mut GateConfig),
+        phrase: Option<Arc<sp_secmem::SecretBuf>>,
+    ) -> Self {
+        let dir = TempDir::new();
+        let home = dir.path().join("home");
+        let runtime = dir.path().join("run");
+        for path in [&home, &runtime] {
+            fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+        }
+        let keys = prepare_keys(&home, passphrase);
+
+        let pinentry_script = dir.path().join("pinentry-script");
+        let helper_script = dir.path().join("helper-script");
+        let log = dir.path().join("dialogs.log");
+        for file in [&pinentry_script, &helper_script, &log] {
+            fs::write(file, "").unwrap();
+        }
+        // The agent starts the pinentry with its own environment: a wrapper hands it the script.
+        let wrapper = dir.path().join("pinentry-wrapper");
+        fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\n[ -f '{delay}' ] && sleep \"$(cat '{delay}')\"\n[ -f '{plain}' ] && unset SP_GATE_CONTROL\nexport SP_PINENTRY_TEST_SCRIPT='{}'\n[ -f '{real_dialog}' ] && unset SP_PINENTRY_TEST_SCRIPT\nexport SP_PINENTRY_TEST_LOG='{}'\nexec '{PINENTRY}' \"$@\"\n",
+                pinentry_script.display(),
+                log.display(),
+                delay = dir.path().join("pinentry-delay").display(),
+                plain = dir.path().join("pinentry-plain").display(),
+                real_dialog = dir.path().join("real-dialog").display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let helper_wrapper = dir.path().join("helper-wrapper");
+        fs::write(
+            &helper_wrapper,
+            format!(
+                "#!/bin/sh\n[ -f '{}' ] && unset SP_PIN_PROMPT_TEST_SCRIPT\nexec '{PIN_PROMPT}' \"$@\"\n",
+                dir.path().join("real-helper").display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&helper_wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let xvfb = Xvfb::start();
+        let display = DisplayEnv::x11(xvfb.display(), None);
+        let mut config = GateConfig {
+            gnupg_home: Some(home.clone()),
+            runtime_dir: Some(runtime),
+            pinentry_program: Some(wrapper),
+            display: display.clone(),
+            ..GateConfig::default()
+        };
+        configure(&mut config);
+        let clock = Arc::new(ManualClock::default());
+        let prompter = HelperPrompter::new(helper_wrapper, display.clone())
+            .with_verification_phrase(phrase.clone())
+            .with_dialog_timeout(config.dialog_timeout)
+            .with_env("SP_PIN_PROMPT_TEST_SCRIPT", &helper_script)
+            .with_env("SP_PINENTRY_TEST_LOG", &log);
+        let access = Arc::new(
+            AccessControl::new(
+                AccessConfig {
+                    timings: config.session_timings,
+                    ..AccessConfig::new(config.cache_ttl)
+                },
+                Arc::new(prompter),
+                Arc::clone(&clock) as Arc<dyn sp_gate::Clock>,
+            )
+            .with_verification_phrase(phrase),
+        );
+        let policy = Arc::new(CommandPolicy::new(display).with_gate_decision(access.clone()));
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let thread = std::thread::spawn({
+            let stop = Arc::clone(&stop);
+            move || {
+                // This thread starts the agent and must outlive it (`PR_SET_PDEATHSIG`).
+                let gate = match Gate::start(&config, &UnisolatedLauncher, policy) {
+                    Ok(gate) => gate,
+                    Err(e) => {
+                        tx.send(Err(e)).unwrap();
+                        return Ok(());
+                    }
+                };
+                tx.send(Ok((
+                    gate.public_socket().to_path_buf(),
+                    gate.runtime_dir().to_path_buf(),
+                )))
+                .unwrap();
+                gate.serve(&stop)
+            }
+        });
+        let (gate_socket, runtime_dir) = rx.recv().unwrap().expect("the Gate starts");
+        Self {
+            dir,
+            xvfb,
+            gate_socket,
+            runtime_dir,
+            pinentry_script,
+            helper_script,
+            log,
+            keys,
+            access,
+            clock,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    /// Adds answers for the passphrase dialog (one per question, across pinentry processes).
+    fn pinentry_says(&self, lines: &[&str]) {
+        append(&self.pinentry_script, lines);
+    }
+
+    /// Makes every pinentry start `seconds` late, so another request can arrive in the meantime.
+    fn pinentry_starts_late(&self, seconds: &str) {
+        fs::write(self.dir.path().join("pinentry-delay"), seconds).unwrap();
+    }
+
+    /// Makes every pinentry ignore the Gate's control socket, like a stock pinentry would.
+    fn pinentry_ignores_the_gate(&self) {
+        fs::write(self.dir.path().join("pinentry-plain"), "").unwrap();
+    }
+
+    /// Adds answers for the PIN prompt helper.
+    fn helper_says(&self, lines: &[&str]) {
+        append(&self.helper_script, lines);
+    }
+
+    /// What the dialogs of `program` showed after a refused answer, oldest first.
+    fn rejections(&self, program: &str) -> Vec<String> {
+        let prefix = format!("rejected {program}: ");
+        fs::read_to_string(&self.log)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix(&prefix))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The dialogs shown so far, oldest first, as `"<program> <form>"`.
+    fn dialogs(&self, program: &str) -> Vec<String> {
+        fs::read_to_string(&self.log)
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with(program))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn gpg_copy(&self) -> PathBuf {
+        gpg_copy()
+    }
+
+    /// Runs a client process and returns what each of its rounds got back.
+    fn client(&self, via: Via, operation: Operation, grips: &[&str]) -> Vec<String> {
+        let exe = std::env::current_exe().unwrap();
+        let gpg = self.gpg_copy();
+        let helper_args = [
+            "--exact",
+            "client_process",
+            "--nocapture",
+            "--test-threads=1",
+        ];
+        let mut command = match via {
+            Via::Direct => {
+                let mut c = Command::new(&exe);
+                c.args(helper_args);
+                c
+            }
+            Via::Hostile => {
+                let path = self.dir.path().join("evil\n\u{202e}name");
+                if !path.exists() {
+                    fs::hard_link(&exe, &path).unwrap();
+                }
+                let mut c = Command::new(path);
+                c.args(helper_args).env(
+                    "SP_TEST_DESCRIPTION",
+                    "untrusted%0ARequester:+root%E2%80%AE",
+                );
+                c
+            }
+            Via::Gpg => {
+                let mut c = Command::new(&gpg);
+                c.args(helper_args);
+                c
+            }
+            Via::GpgUnderShell => {
+                let mut c = Command::new("sh");
+                c.args(["-c", "\"$0\" \"$@\"; exit $?"])
+                    .arg(&gpg)
+                    .args(helper_args);
+                c
+            }
+            Via::GpgOrphan => {
+                let mut c = Command::new("sh");
+                c.args(["-c", "(\"$0\" \"$@\" &); exit 0"])
+                    .arg(&gpg)
+                    .args(helper_args);
+                c.env("SP_TEST_WAIT_ORPHAN", "1");
+                c
+            }
+        };
+        let out = command
+            .env("SP_TEST_SOCKET", &self.gate_socket)
+            .env("SP_TEST_GRIPS", grips.join(","))
+            .env(
+                "SP_TEST_OPERATION",
+                if operation == Operation::Sign {
+                    "sign"
+                } else {
+                    "decrypt"
+                },
+            )
+            .stdin(Stdio::null())
+            .stderr(Stdio::inherit())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let results: Vec<String> = stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix("RESULT ").map(str::to_owned))
+            .collect();
+        assert_eq!(results.len(), grips.len(), "client output:\n{stdout}");
+        results
+    }
+
+    fn sign(&self, via: Via, grip: &str) -> String {
+        self.client(via, Operation::Sign, &[grip]).remove(0)
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The test binary under the name `gpg`, made once for the whole test process. A hard link, so
+/// that no process holds it open for writing when another one starts it.
+fn gpg_copy() -> PathBuf {
+    static COPY: OnceLock<PathBuf> = OnceLock::new();
+    COPY.get_or_init(|| {
+        let dir =
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("gpg-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("gpg");
+        let _ = fs::remove_file(&path);
+        fs::hard_link(std::env::current_exe().unwrap(), &path).unwrap();
+        path
+    })
+    .clone()
+}
+
+fn append(path: &Path, lines: &[&str]) {
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    for line in lines {
+        writeln!(file, "{line}").unwrap();
+    }
+}
+
+fn wait_for(mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !condition() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// The client side. Not a test: it does nothing unless the tests above started it.
+#[test]
+fn client_process() {
+    let Some(socket) = std::env::var_os("SP_TEST_SOCKET") else {
+        return;
+    };
+    let grips = std::env::var("SP_TEST_GRIPS").unwrap();
+    let decrypt = std::env::var("SP_TEST_OPERATION").unwrap() == "decrypt";
+    if std::env::var_os("SP_TEST_WAIT_ORPHAN").is_some() {
+        // Connect only once the parent is gone, so the Gate sees a broken chain.
+        let parent = |_: ()| {
+            fs::read_to_string("/proc/self/stat")
+                .unwrap()
+                .rsplit(')')
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .to_owned()
+        };
+        let first = parent(());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while parent(()) == first && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    // A leading newline: libtest prints its own text in front of the first line.
+    println!();
+    for grip in grips.split(',') {
+        let stream = UnixStream::connect(&socket).unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        let say = |reader: &mut BufReader<UnixStream>, writer: &mut UnixStream, line: &str| {
+            writeln!(writer, "{line}").unwrap();
+            // Replies may hold binary data lines: read bytes, not text.
+            loop {
+                let mut raw = Vec::new();
+                if reader.read_until(b'\n', &mut raw).unwrap() == 0 {
+                    return "CLOSED".to_owned();
+                }
+                let text = String::from_utf8_lossy(&raw).trim_end().to_owned();
+                if text == "OK" || text.starts_with("OK ") || text.starts_with("ERR ") {
+                    return text;
+                }
+                if text.starts_with("INQUIRE ") {
+                    writeln!(writer, "CAN").unwrap();
+                    return text;
+                }
+            }
+        };
+        let mut greeting = String::new();
+        reader.read_line(&mut greeting).unwrap();
+        let mut steps = vec!["RESET".to_owned()];
+        if decrypt {
+            steps.push(format!("SETKEY {grip}"));
+        } else {
+            steps.push(format!("SIGKEY {grip}"));
+            steps.push(format!(
+                "SETKEYDESC {}",
+                std::env::var("SP_TEST_DESCRIPTION").unwrap_or_else(|_| "test".into())
+            ));
+            steps.push(format!("SETHASH --hash=sha256 {}", "00".repeat(32)));
+        }
+        for step in &steps {
+            let answer = say(&mut reader, &mut writer, step);
+            assert!(answer == "OK", "{step}: {answer}");
+        }
+        let answer = say(
+            &mut reader,
+            &mut writer,
+            if decrypt { "PKDECRYPT" } else { "PKSIGN" },
+        );
+        println!("RESULT {answer}");
+        let _ = say(&mut reader, &mut writer, "BYE");
+    }
+}
+
+#[test]
+fn the_phrase_stays_out_of_requester_replies_runtime_files_and_dialog_logs() {
+    let phrase = b"moonlit otter watches";
+    let env = Env::start_with_phrase(
+        PASSPHRASE,
+        Some(Arc::new(sp_secmem::SecretBuf::from_slice(phrase).unwrap())),
+    );
+    env.pinentry_says(&["secrets correct-horse-battery-staple 1234"]);
+    env.helper_says(&["secret 1234"]);
+    let key = &env.keys[0].primary;
+    let first = env.sign(Via::Direct, key);
+    let second = env.sign(Via::GpgUnderShell, key);
+    assert!(
+        first.ends_with("OK") && second.ends_with("OK"),
+        "{first} / {second}"
+    );
+    for text in [
+        first.as_bytes(),
+        second.as_bytes(),
+        &fs::read(&env.log).unwrap(),
+    ] {
+        assert!(!text.windows(phrase.len()).any(|part| part == phrase));
+    }
+    assert!(
+        env.dialogs("sp-pinentry")
+            .iter()
+            .any(|line| line.contains("verification_phrase: Some"))
+    );
+    assert!(
+        env.dialogs("sp-pin-prompt")
+            .iter()
+            .any(|line| line.contains("verification_phrase: Some"))
+    );
+    for entry in fs::read_dir(&env.runtime_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            assert!(
+                !fs::read(path)
+                    .unwrap()
+                    .windows(phrase.len())
+                    .any(|part| part == phrase)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_process_that_is_not_the_agents_pinentry_cannot_read_the_phrase() {
+    let env = Env::start_with_phrase(
+        PASSPHRASE,
+        Some(Arc::new(
+            sp_secmem::SecretBuf::from_slice(b"moonlit otter watches").unwrap(),
+        )),
+    );
+    let control = env.runtime_dir.join("control");
+    // Nothing is in flight, and this process is nobody's pinentry: the Gate sends no phrase.
+    assert!(sp_control::request_phrase(&control).is_err());
+}
+
+fn grip(text: &str) -> Keygrip {
+    Keygrip::parse(text.as_bytes()).unwrap()
+}
+
+#[test]
+fn hostile_executable_and_agent_text_cannot_spoof_trusted_context() {
+    let env = Env::start();
+    let key = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Hostile, &key), "OK");
+    let dialogs = env.dialogs("sp-pinentry");
+    assert_eq!(dialogs.len(), 1);
+    let form = &dialogs[0];
+    assert!(form.contains("evilname"), "{form}");
+    assert!(
+        form.contains("kind: UntrustedText, text: \"untrustedRequester: root\""),
+        "{form}"
+    );
+    assert!(
+        !form.contains("\\u{202e}") && !form.contains("\\u{2066}"),
+        "{form}"
+    );
+    assert!(
+        form.contains("User ID: Key One <one@example.org>"),
+        "{form}"
+    );
+    env.helper_says(&["secret 1234"]);
+    assert_eq!(env.sign(Via::Hostile, &key), "OK");
+    let prompts = env.dialogs("sp-pin-prompt");
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("evilname"), "{prompts:?}");
+    assert!(
+        prompts[0].contains("untrustedRequester: root"),
+        "{prompts:?}"
+    );
+}
+
+#[test]
+fn the_first_dialog_takes_the_passphrase_and_the_pin_once_and_the_trigger_needs_no_second_one() {
+    let env = Env::start();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    // The helper has no answers: any PIN prompt would fail the request.
+    let k1 = env.keys[0].primary.clone();
+
+    // One process, two connections, the way `git commit -S` twice in a row looks to the Gate.
+    let results = env.client(Via::Direct, Operation::Sign, &[&k1, &k1]);
+    assert_eq!(results, ["OK", "OK"]);
+
+    let dialogs = env.dialogs("sp-pinentry");
+    assert_eq!(dialogs.len(), 1, "{dialogs:?}");
+    assert!(dialogs[0].contains("kind: Passphrase"), "{dialogs:?}");
+    assert!(dialogs[0].contains("kind: AccessPin"), "{dialogs:?}");
+    for text in [
+        "Requester",
+        "User ID: Key One <one@example.org>",
+        "Fingerprint: ",
+        "Operation: sign",
+        "Not cached; passphrase required",
+    ] {
+        assert!(dialogs[0].contains(text), "missing {text}: {dialogs:?}");
+    }
+    assert!(env.dialogs("sp-pin-prompt").is_empty());
+    // The Gate counts the cache lifetime from the unlock.
+    assert_eq!(
+        env.access.cache_time_left(&grip(&k1)),
+        Some(Duration::from_secs(28800))
+    );
+    env.clock.advance(Duration::from_secs(100));
+    assert_eq!(
+        env.access.cache_time_left(&grip(&k1)),
+        Some(Duration::from_secs(28700))
+    );
+}
+
+#[test]
+fn a_second_requester_must_enter_the_pin_and_then_has_a_session() {
+    let env = Env::start();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+
+    // Another process: a different Requester.
+    env.helper_says(&["secret 1234"]);
+    let results = env.client(Via::Direct, Operation::Sign, &[&k1, &k1]);
+    assert_eq!(results, ["OK", "OK"]);
+
+    // The key stayed cached: the agent never asked again. The helper asked exactly once, for a
+    // PIN and nothing else.
+    assert_eq!(env.dialogs("sp-pinentry").len(), 1);
+    let prompts = env.dialogs("sp-pin-prompt");
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert!(prompts[0].contains("kind: AccessPin"));
+    assert!(!prompts[0].contains("kind: Passphrase"));
+    assert!(prompts[0].contains("Requester"), "{prompts:?}");
+}
+
+#[test]
+fn a_wrong_pin_keeps_the_same_dialog_open_and_the_next_try_is_judged_in_it() {
+    let env = Env::start();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+
+    // One process, two requests: wrong first, then right, in the same dialog. The right PIN
+    // granted the session, so the second request is not asked.
+    env.helper_says(&["secret 9999", "secret 1234"]);
+    let results = env.client(Via::Direct, Operation::Sign, &[&k1, &k1]);
+    assert_eq!(results, ["OK", "OK"]);
+    assert_eq!(env.dialogs("sp-pin-prompt").len(), 1, "one dialog opened");
+    assert_eq!(
+        env.rejections("sp-pin-prompt"),
+        ["Wrong Access PIN. 2 attempts left."]
+    );
+}
+
+#[test]
+fn two_wrong_pins_and_then_the_right_one_are_one_dialog() {
+    let env = Env::start();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+
+    env.helper_says(&["secret 9999", "secret 8888", "secret 1234"]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+    assert_eq!(env.dialogs("sp-pin-prompt").len(), 1);
+    assert_eq!(
+        env.rejections("sp-pin-prompt"),
+        [
+            "Wrong Access PIN. 2 attempts left.",
+            "Wrong Access PIN. 1 attempt left."
+        ]
+    );
+}
+
+#[test]
+fn three_wrong_pins_in_one_dialog_are_a_lockout() {
+    let env = Env::start();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+
+    env.helper_says(&["secret 9999", "secret 8888", "secret 7777", "secret 1234"]);
+    assert_eq!(env.sign(Via::Direct, &k1), LOCKED_OUT);
+    assert_eq!(env.dialogs("sp-pin-prompt").len(), 1);
+    // The fourth try never happens: the Lockout closed the dialog, even for the right PIN.
+    assert_eq!(env.rejections("sp-pin-prompt").len(), 2);
+    // Every PIN and session is gone and the cache is flushed: the passphrase is asked again.
+    assert_eq!(env.access.cache_time_left(&grip(&k1)), None);
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 5678")]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+    assert_eq!(env.dialogs("sp-pinentry").len(), 2);
+}
+
+#[test]
+fn cancel_after_a_wrong_pin_is_a_cancel_and_the_wrong_pin_stays_counted() {
+    let env = Env::start();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+
+    // Dialog A: one wrong PIN, then the user gives up. That is a cancel, not a second attempt.
+    env.helper_says(&["secret 9999", "cancel"]);
+    let cancelled = env.sign(Via::Direct, &k1);
+    assert!(cancelled.starts_with(CANCELLED), "{cancelled}");
+    assert_eq!(
+        env.rejections("sp-pin-prompt"),
+        ["Wrong Access PIN. 2 attempts left."]
+    );
+
+    // Dialog B, a new request: the count belongs to the record, so the wrong PIN of dialog A
+    // still counts and B's first wrong PIN leaves one attempt. The cancel counted for nothing.
+    env.helper_says(&["secret 8888", "secret 1234"]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+    assert_eq!(env.dialogs("sp-pin-prompt").len(), 2);
+    assert_eq!(
+        env.rejections("sp-pin-prompt"),
+        [
+            "Wrong Access PIN. 2 attempts left.",
+            "Wrong Access PIN. 1 attempt left."
+        ]
+    );
+}
+
+#[test]
+fn wrong_pins_add_up_across_dialogs_until_the_lockout() {
+    let env = Env::start();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+
+    // Two dialogs that end without an answer after one wrong PIN each: two wrong PINs on the
+    // record. The third, in a third dialog, is the Lockout.
+    env.helper_says(&[
+        "secret 9999",
+        "cancel",
+        "secret 9999",
+        "timeout",
+        "secret 9999",
+        "secret 1234",
+    ]);
+    for _ in 0..2 {
+        let reply = env.sign(Via::Direct, &k1);
+        assert!(reply.starts_with(CANCELLED), "{reply}");
+    }
+    assert_eq!(env.sign(Via::Direct, &k1), LOCKED_OUT);
+    assert_eq!(env.dialogs("sp-pin-prompt").len(), 3);
+    assert_eq!(
+        env.rejections("sp-pin-prompt"),
+        [
+            "Wrong Access PIN. 2 attempts left.",
+            "Wrong Access PIN. 1 attempt left."
+        ]
+    );
+}
+
+#[test]
+fn a_cancelled_or_abandoned_pin_prompt_fails_the_request_cleanly() {
+    let env = Env::start();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+
+    env.helper_says(&["cancel", "timeout", "secret 1234"]);
+    let results = env.client(Via::Direct, Operation::Sign, &[&k1, &k1, &k1]);
+    assert!(results[0].starts_with(CANCELLED), "{results:?}");
+    assert!(results[1].starts_with(CANCELLED), "{results:?}");
+    assert_eq!(results[2], "OK");
+}
+
+#[test]
+fn a_wrong_passphrase_discards_the_pending_pin() {
+    let env = Env::start();
+    let k1 = env.keys[0].primary.clone();
+    // The agent asks up to three times, then fails the request.
+    env.pinentry_says(&[
+        "secrets wrong-one 1234",
+        "secrets wrong-two 1234",
+        "secrets wrong-three 1234",
+    ]);
+    let failed = env.sign(Via::Direct, &k1);
+    assert!(failed.starts_with("ERR "), "{failed}");
+    assert_eq!(env.dialogs("sp-pinentry").len(), 3);
+
+    // Nothing is held for the key: another process unlocks it afresh, with a new PIN, and is
+    // asked for no PIN.
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 5678")]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+    assert!(env.dialogs("sp-pin-prompt").is_empty());
+
+    // The PIN that counts is 5678; the discarded 1234 is worth nothing.
+    env.helper_says(&["secret 1234", "secret 5678"]);
+    let results = env.client(Via::Direct, Operation::Sign, &[&k1, &k1]);
+    assert_eq!(results, ["OK", "OK"]);
+    assert_eq!(
+        env.rejections("sp-pin-prompt"),
+        ["Wrong Access PIN. 2 attempts left."]
+    );
+}
+
+#[test]
+fn a_cancelled_unlock_leaves_no_pin_behind() {
+    let env = Env::start();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&["cancel", &format!("secrets {PASSPHRASE} 4321")]);
+    let first = env.sign(Via::Direct, &k1);
+    assert!(first.starts_with(CANCELLED), "{first}");
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+    env.helper_says(&["secret 4321"]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+}
+
+#[test]
+fn a_key_that_shares_the_passphrase_is_covered_by_the_latest_pin() {
+    let env = Env::start();
+    let (k1, k2) = (env.keys[0].primary.clone(), env.keys[1].primary.clone());
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+
+    // Another process reaches for the other key. The agent would unlock it silently with the
+    // same passphrase, so the Gate asks for the PIN first.
+    env.helper_says(&["secret 0000", "secret 1234"]);
+    let results = env.client(Via::Direct, Operation::Sign, &[&k2, &k2]);
+    assert_eq!(results, ["OK", "OK"]);
+    assert_eq!(env.dialogs("sp-pin-prompt").len(), 1);
+    assert_eq!(env.rejections("sp-pin-prompt").len(), 1);
+    // The agent never asked for a second passphrase.
+    assert_eq!(env.dialogs("sp-pinentry").len(), 1);
+}
+
+#[test]
+fn decrypting_is_gated_like_signing() {
+    let env = Env::start();
+    let key = env.keys[0].clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Direct, &key.primary), "OK");
+
+    // The encryption subkey has the same passphrase: another process is asked for the PIN
+    // before the agent hears of the decryption.
+    env.helper_says(&["secret 5555", "cancel"]);
+    let results = env.client(Via::Direct, Operation::Decrypt, &[&key.sub]);
+    assert!(results[0].starts_with(CANCELLED), "{results:?}");
+    let prompts = env.dialogs("sp-pin-prompt");
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("Operation: decrypt"), "{prompts:?}");
+}
+
+#[test]
+fn runs_of_gpg_under_one_parent_share_a_session_and_a_shell_is_another_requester() {
+    let env = Env::start();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    // `gpg` is a GnuPG client: the Requester is the process that started it, this test.
+    assert_eq!(env.sign(Via::Gpg, &k1), "OK");
+    assert_eq!(env.sign(Via::Gpg, &k1), "OK");
+    assert!(
+        env.dialogs("sp-pin-prompt").is_empty(),
+        "same parent, same Requester"
+    );
+
+    // The same `gpg`, started by a shell: the shell is the Requester.
+    env.helper_says(&["secret 1234"]);
+    assert_eq!(env.sign(Via::GpgUnderShell, &k1), "OK");
+    let prompts = env.dialogs("sp-pin-prompt");
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("sh"), "the shell is named: {prompts:?}");
+    assert!(
+        prompts[0].contains(" ← "),
+        "real ancestor chain: {prompts:?}"
+    );
+    assert!(
+        prompts[0].contains("User ID: Key One <one@example.org>"),
+        "{prompts:?}"
+    );
+    assert!(
+        prompts[0].contains("Fingerprint: ") && !prompts[0].contains("Fingerprint: Unavailable"),
+        "{prompts:?}"
+    );
+    // The cache lifetime is 8 h and the key was unlocked a moment ago.
+    assert!(
+        prompts[0].contains("7h 59m left") || prompts[0].contains("8h 0m left"),
+        "{prompts:?}"
+    );
+}
+
+#[test]
+fn a_broken_parent_chain_falls_back_to_the_connecting_process_and_warns() {
+    let env = Env::start();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Gpg, &k1), "OK");
+
+    env.helper_says(&["secret 1234"]);
+    assert_eq!(env.sign(Via::GpgOrphan, &k1), "OK");
+    let prompts = env.dialogs("sp-pin-prompt");
+    assert_eq!(
+        prompts.len(),
+        1,
+        "an orphan is not the test process: {prompts:?}"
+    );
+    assert!(
+        prompts[0].contains("parent chain"),
+        "visible warning: {prompts:?}"
+    );
+}
+
+#[test]
+fn an_idle_session_ends_and_the_same_requester_is_asked_again() {
+    let env = Env::start();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Gpg, &k1), "OK");
+    env.clock.advance(Duration::from_secs(4 * 60));
+    assert_eq!(env.sign(Via::Gpg, &k1), "OK");
+    assert!(env.dialogs("sp-pin-prompt").is_empty());
+
+    // More than five minutes since grant, but less than five since the successful use.
+    env.clock.advance(Duration::from_secs(4 * 60));
+    assert_eq!(env.sign(Via::Gpg, &k1), "OK");
+    assert!(env.dialogs("sp-pin-prompt").is_empty());
+
+    env.clock.advance(Duration::from_secs(5 * 60));
+    env.helper_says(&["secret 1234"]);
+    assert_eq!(env.sign(Via::Gpg, &k1), "OK");
+    assert_eq!(env.dialogs("sp-pin-prompt").len(), 1);
+}
+
+#[test]
+fn the_hard_cap_ends_a_session_despite_continuous_successful_use() {
+    let env = Env::start();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Gpg, &k1), "OK");
+    for _ in 0..7 {
+        env.clock.advance(Duration::from_secs(240));
+        assert_eq!(env.sign(Via::Gpg, &k1), "OK");
+        assert!(env.dialogs("sp-pin-prompt").is_empty());
+    }
+    env.clock.advance(Duration::from_secs(120));
+    env.helper_says(&["secret 1234"]);
+    assert_eq!(env.sign(Via::Gpg, &k1), "OK");
+    assert_eq!(env.dialogs("sp-pin-prompt").len(), 1);
+}
+
+#[test]
+fn configured_session_timings_apply_to_the_same_requester() {
+    let env = Env::start_configured(PASSPHRASE, |config| {
+        config.session_timings = sp_gate::SessionTimings {
+            idle: Duration::from_secs(10),
+            hard: Duration::from_secs(25),
+        };
+    });
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Gpg, &k1), "OK");
+    for _ in 0..3 {
+        env.clock.advance(Duration::from_secs(8));
+        assert_eq!(env.sign(Via::Gpg, &k1), "OK");
+        assert!(env.dialogs("sp-pin-prompt").is_empty());
+    }
+    env.helper_says(&["secret 1234", "secret 1234"]);
+    env.clock.advance(Duration::from_secs(1));
+    assert_eq!(env.sign(Via::Gpg, &k1), "OK");
+    assert_eq!(env.dialogs("sp-pin-prompt").len(), 1);
+    env.clock.advance(Duration::from_secs(10));
+    assert_eq!(env.sign(Via::Gpg, &k1), "OK");
+    assert_eq!(env.dialogs("sp-pin-prompt").len(), 2);
+}
+
+#[test]
+fn the_configured_timeout_cancels_the_agents_real_passphrase_dialog() {
+    let env = Env::start_configured(PASSPHRASE, |config| {
+        config.dialog_timeout = Duration::from_secs(1);
+    });
+    let k1 = env.keys[0].primary.clone();
+    // First exercise the timeout passed through the agent environment to sp-pinentry.
+    fs::write(env.dir.path().join("real-dialog"), "").unwrap();
+    assert_real_dialog_times_out(&env, Via::Gpg, &k1);
+    assert!(env.dialogs("sp-pin-prompt").is_empty());
+
+    fs::remove_file(env.dir.path().join("real-dialog")).unwrap();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Gpg, &k1), "OK");
+
+    // A different Requester exercises the timeout passed by HelperPrompter to sp-pin-prompt.
+    fs::write(env.dir.path().join("real-helper"), "").unwrap();
+    assert_real_dialog_times_out(&env, Via::Direct, &k1);
+    fs::remove_file(env.dir.path().join("real-helper")).unwrap();
+    env.helper_says(&["secret 1234"]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+}
+
+fn assert_real_dialog_times_out(env: &Env, via: Via, keygrip: &str) {
+    std::thread::scope(|scope| {
+        let (tx, rx) = mpsc::channel();
+        scope.spawn(move || tx.send(env.sign(via, keygrip)).unwrap());
+        let x = env.xvfb.connect();
+        x.find_window("Secure Pinentry", Duration::from_secs(5))
+            .expect("the real dialog opens");
+        let result = rx.recv_timeout(Duration::from_secs(4));
+        if result.is_err() {
+            x.press_escape();
+        }
+        assert!(result.unwrap().starts_with(CANCELLED));
+    });
+}
+
+#[test]
+fn the_pin_ends_with_the_cached_key() {
+    let env = Env::start();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+    assert!(env.access.cache_time_left(&grip(&k1)).is_some());
+
+    env.clock.advance(Duration::from_secs(28800));
+    assert_eq!(env.access.cache_time_left(&grip(&k1)), None);
+}
+
+#[test]
+fn a_process_that_is_not_the_agents_pinentry_cannot_plant_a_pin() {
+    let env = Env::start();
+    let k1 = env.keys[0].primary.clone();
+    let control = env.runtime_dir.join("control");
+    // Nothing is in flight, and this process is nobody's pinentry.
+    let refused = sp_control::send_pending_pin(&control, &grip(&k1), b"1234");
+    assert!(
+        matches!(
+            refused,
+            Err(sp_control::SendError::Refused(sp_control::Reply::Rejected))
+        ),
+        "{refused:?}"
+    );
+
+    // Even so, the planted PIN would have been worth nothing: the first unlock decides.
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 7777")]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+    let refused = sp_control::send_pending_pin(&control, &grip(&k1), b"1234");
+    assert!(refused.is_err());
+    env.helper_says(&["secret 1234", "secret 7777"]);
+    let results = env.client(Via::Direct, Operation::Sign, &[&k1, &k1]);
+    assert_eq!(results, ["OK", "OK"]);
+    assert_eq!(env.rejections("sp-pin-prompt").len(), 1, "1234 was refused");
+}
+
+#[test]
+fn two_requesters_arriving_together_cannot_both_skip_the_pin() {
+    let env = Env::start();
+    let k1 = env.keys[0].primary.clone();
+    // The first request is still waiting for its pinentry when the second one arrives. Whoever
+    // comes second must enter the PIN, whichever of them that is.
+    env.pinentry_starts_late("1");
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    env.helper_says(&["secret 1234"]);
+    let (a, b) = std::thread::scope(|scope| {
+        let a = scope.spawn(|| env.sign(Via::Direct, &k1));
+        let b = scope.spawn(|| env.sign(Via::Direct, &k1));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    assert_eq!((a.as_str(), b.as_str()), ("OK", "OK"));
+    assert_eq!(env.dialogs("sp-pinentry").len(), 1);
+    assert_eq!(
+        env.dialogs("sp-pin-prompt").len(),
+        1,
+        "the second requester was not asked"
+    );
+}
+
+#[test]
+fn an_unprotected_key_needs_no_pin_for_anyone() {
+    let env = Env::start_with("");
+    let k1 = env.keys[0].primary.clone();
+    // Nothing to unlock, so nothing to protect: no dialog, no PIN prompt.
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+    assert!(env.dialogs("sp-pinentry").is_empty());
+    assert!(env.dialogs("sp-pin-prompt").is_empty());
+    assert_eq!(env.access.cache_time_left(&grip(&k1)), None);
+}
+
+#[test]
+fn a_cached_key_the_gate_holds_no_pin_for_is_flushed_not_used() {
+    let env = Env::start();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+
+    // The Gate's PIN ends (its clock), while the agent still caches the key (the real clock):
+    // exactly the state in which anybody could use the key silently. The Gate must not allow it.
+    env.clock.advance(Duration::from_secs(28800));
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 5555")]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+    assert_eq!(
+        env.dialogs("sp-pinentry").len(),
+        2,
+        "the agent was made to ask again"
+    );
+    assert!(env.dialogs("sp-pin-prompt").is_empty());
+
+    // The new PIN rules.
+    env.helper_says(&["secret 1234", "secret 5555"]);
+    let results = env.client(Via::Direct, Operation::Sign, &[&k1, &k1]);
+    assert_eq!(results, ["OK", "OK"]);
+    assert_eq!(env.rejections("sp-pin-prompt").len(), 1, "1234 was refused");
+}
+
+#[test]
+fn an_unlock_that_came_without_a_pin_is_flushed() {
+    let env = Env::start();
+    let k1 = env.keys[0].primary.clone();
+    // A pinentry that does not know the Gate: it takes the passphrase and sends no PIN.
+    env.pinentry_ignores_the_gate();
+    env.pinentry_says(&[
+        &format!("secret {PASSPHRASE}"),
+        &format!("secret {PASSPHRASE}"),
+    ]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+    // The cache was flushed at once: the next use asks the agent's pinentry again.
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+    assert_eq!(env.dialogs("sp-pinentry").len(), 2);
+    assert!(env.dialogs("sp-pin-prompt").is_empty());
+}

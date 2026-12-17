@@ -6,9 +6,41 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[lib]
+name = "sp_pinentry"
+path = "src/lib.rs"
+
 [[bin]]
 name = "sp-pinentry"
 path = "src/main.rs"
+
+# The Gate's PIN prompt helper. It lives here because it shares the dialog and the scripted
+# provider with the pinentry; the Gate starts it as a separate process, which confines itself
+# under a syscall filter once its window is open (`sp_secmem::confine_pin_prompt`).
+[[bin]]
+name = "sp-pin-prompt"
+path = "src/pin_prompt_main.rs"
+
+[features]
+# Lets a test choose the prompt provider with environment variables, so the Assuan side can be
+# tested without a window. Only for tests: the shipping binary is built without it, and no
+# command line option or variable of the shipping binary reaches a provider.
+scripted-provider = []
+# Forbidden-syscall probes, absent from normal builds.
+seccomp-probe = ["sp-secmem/test-support"]
+
+[dependencies]
+rustix = { version = "1.1", features = ["stdio"] }
+sp-assuan = { path = "../assuan" }
+sp-control = { path = "../control" }
+sp-dialog = { path = "../dialog" }
+sp-secmem = { path = "../secmem" }
+
+[dev-dependencies]
+# Enable the features above and the test helpers for `cargo test` only.
+sp-pinentry = { path = ".", features = ["scripted-provider"] }
+sp-dialog = { path = "../dialog", features = ["test-support"] }
+sp-gate = { path = "../gate", features = ["unisolated-agent"] }
 
 [lints]
 workspace = true
