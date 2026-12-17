@@ -22,12 +22,16 @@ _Avoid_: Loaded key, unlocked key
 The component that receives every request to use a **Cached Key** and decides whether the **Requester** may proceed.
 _Avoid_: Proxy, wrapper, firewall
 
+**Socket**:
+One of the four endpoints through which a client reaches the **Gate**: the OpenPGP socket, the extra socket (for a remote site), the browser socket and the ssh socket. Only the OpenPGP socket is always offered; the others are opt-in. Every **Socket** applies the same **Access PIN** rules.
+_Avoid_: Door, port, proxy, channel
+
 **Requester**:
-The program on whose behalf a **Cached Key** is used: the nearest ancestor of the connecting GnuPG client that is not itself a GnuPG client or `git`, identified by the operating system's report of its process and executable. `git` starts one `gpg` per signature and ends with it, so the program that ran `git` is the Requester and the dialog still shows `git` in the chain.
+The program on whose behalf a **Cached Key** is used: the nearest ancestor of the connecting client that is not itself a GnuPG client, an ssh client (`ssh`, `scp`, `sftp`, `ssh-add`, `ssh-keygen`) or `git`, identified by the operating system's report of its process and executable. `git` starts one `gpg` per signature and ends with it, so the program that ran `git` is the Requester and the dialog still shows `git` in the chain. On the extra, browser and ssh **Sockets** the Requester is only the local program that relays for a remote site, a web page or a forwarded agent; the Gate cannot see beyond it.
 _Avoid_: Client, caller, application
 
 **Access Session**:
-The period during which one **Requester** may use a **Cached Key** after proving the **Access PIN**, ending after a short idle time.
+The period during which one **Requester** may use a **Cached Key** through one **Socket** after proving the **Access PIN**, ending after a short idle time. A session on one **Socket** grants nothing on another.
 _Avoid_: Login, unlock window
 
 **Verification Phrase**:
