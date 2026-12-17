@@ -21,7 +21,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -30,6 +30,16 @@ use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+// The real programs the tests run: no terminal, no waiting for a person. Shared with the
+// Gate's tests.
+#[path = "../../gate/tests/common/clients.rs"]
+mod clients;
+
+// How a program is written so that it can be run at once, shared with the Gate's tests.
+#[path = "../../gate/tests/common/executable.rs"]
+mod executable;
+use clients::{Bounded, BoundedChild};
+use executable::write_executable;
 use sereno_dialog::testing::Xvfb;
 use sereno_gate::{
     AccessConfig, AccessControl, CommandPolicy, DisplayEnv, Error, Gate, GateConfig,
@@ -103,7 +113,7 @@ enum Operation {
 }
 
 struct Env {
-    _dir: TempDir,
+    dir: TempDir,
     _xvfb: Xvfb,
     gate_socket: PathBuf,
     agent_pid: u32,
@@ -119,7 +129,7 @@ struct Env {
 }
 
 fn gpg_home(home: &Path, passphrase: &str, args: &[&str]) -> std::process::Output {
-    Command::new("gpg")
+    clients::command("gpg")
         .arg("--homedir")
         .arg(home)
         .args(["--batch", "--pinentry-mode", "loopback"])
@@ -135,13 +145,13 @@ fn gpg_home(home: &Path, passphrase: &str, args: &[&str]) -> std::process::Outpu
                 .take()
                 .unwrap()
                 .write_all(passphrase.as_bytes())?;
-            child.wait_with_output()
+            child.wait_output_bounded()
         })
         .unwrap()
 }
 
 fn keys_of(home: &Path) -> Vec<Key> {
-    let out = Command::new("gpg")
+    let out = clients::command("gpg")
         .arg("--homedir")
         .arg(home)
         .args([
@@ -151,7 +161,7 @@ fn keys_of(home: &Path) -> Vec<Key> {
             "--list-secret-keys",
         ])
         .stdin(Stdio::null())
-        .output()
+        .bounded_output()
         .unwrap();
     let mut keys: Vec<Key> = Vec::new();
     let mut expecting = "";
@@ -207,13 +217,14 @@ impl Env {
         }
         let keys = keys_of(&home);
         // The agent gpg started for key generation must not own the socket path.
-        let out = Command::new("gpgconf")
+        let out = clients::command("gpgconf")
             .env("GNUPGHOME", &home)
             .args(["--kill", "gpg-agent"])
-            .output()
+            .bounded_output()
             .unwrap();
         assert!(out.status.success());
-        wait_for(|| !home.join("S.gpg-agent").exists());
+        let socket = clients::gpgconf_dir(&home, "agent-socket");
+        wait_for(|| !socket.exists());
 
         let pinentry_script = dir.path().join("pinentry-script");
         let helper_script = dir.path().join("helper-script");
@@ -223,16 +234,15 @@ impl Env {
         }
         // The agent starts the pinentry with its own environment: a wrapper hands it the script.
         let wrapper = dir.path().join("pinentry-wrapper");
-        fs::write(
+        write_executable(
             &wrapper,
-            format!(
+            &format!(
                 "#!/bin/sh\nexport SERENO_PINENTRY_TEST_SCRIPT='{}'\nexport SERENO_PINENTRY_TEST_LOG='{}'\nexec '{PINENTRY}' \"$@\"\n",
                 pinentry_script.display(),
                 log.display(),
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+            0o700,
+        );
 
         let xvfb = Xvfb::start();
         let display = DisplayEnv::x11(xvfb.display(), None);
@@ -280,7 +290,7 @@ impl Env {
         });
         let (gate_socket, agent_pid) = rx.recv().unwrap().expect("the Gate starts");
         Self {
-            _dir: dir,
+            dir,
             _xvfb: xvfb,
             gate_socket,
             agent_pid,
@@ -406,6 +416,7 @@ impl Env {
 impl Drop for Env {
     fn drop(&mut self) {
         self.stop();
+        clients::discard_socket_dir(&self.dir.path().join("home"));
     }
 }
 

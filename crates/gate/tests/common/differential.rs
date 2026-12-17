@@ -37,6 +37,7 @@ use std::time::Duration;
 
 use sereno_gate::{CommandPolicy, DisplayEnv, Policy, SocketKind};
 
+use super::clients::{self, Bounded};
 use super::{Client, Launcher, RunningGate, TempDir, TestHome, Xvfb, wait_for};
 
 /// What an answer amounts to: the agent let the request through, or refused it with an error.
@@ -443,6 +444,10 @@ impl Reply for AssuanReply {
                 .map_or_default(|word| String::from_utf8_lossy(word).into_owned());
             return format!("INQUIRE {keyword}");
         }
+        if last.ends_with(" <SCD>") && last.starts_with("ERR ") {
+            // Which error scdaemon gives depends on the reader it found and on what it did before.
+            return "ERR <SCD>".to_owned();
+        }
         if last.starts_with("ERR ") {
             return last;
         }
@@ -591,6 +596,23 @@ impl Reply for SshReply {
         }
     }
 
+    /// The summary without the length of an answer of another type than the listing: an RSA
+    /// signature is one byte shorter now and then.
+    fn answer(&self) -> String {
+        match self {
+            Self::Frame(payload) => match payload.first() {
+                Some(kind)
+                    if ![SSH_AGENT_FAILURE, SSH_AGENT_SUCCESS, SSH_IDENTITIES_ANSWER]
+                        .contains(kind) =>
+                {
+                    format!("type {kind}")
+                }
+                _ => self.summary(),
+            },
+            Self::Closed | Self::Silent => self.summary(),
+        }
+    }
+
     fn data(&self) -> Vec<Vec<u8>> {
         match self {
             Self::Frame(payload) => vec![payload.clone()],
@@ -731,14 +753,14 @@ impl ReferenceAgent {
             }
         }
         let this = Self { _dir: dir, home };
-        let out = Command::new("gpg-agent")
+        let out = clients::command("gpg-agent")
             .arg("--homedir")
             .arg(&this.home)
             .args(["--daemon", "--enable-ssh-support"])
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY")
             .stdin(Stdio::null())
-            .output()
+            .bounded_output()
             .unwrap();
         assert!(
             out.status.success(),
@@ -758,13 +780,7 @@ impl ReferenceAgent {
 
     /// `gpgconf`'s answer for `what` in the reference home.
     fn dir(&self, what: &str) -> PathBuf {
-        let out = Command::new("gpgconf")
-            .env("GNUPGHOME", &self.home)
-            .args(["--list-dirs", what])
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{}", super::text(&out));
-        String::from_utf8_lossy(&out.stdout).trim_end().into()
+        clients::gpgconf_dir(&self.home, what)
     }
 
     /// The reference's path for the Socket `kind`.
@@ -797,7 +813,7 @@ impl ReferenceAgent {
 
     /// The keygrips of the secret key: the signing key first, then the encryption subkey.
     pub fn keygrips(&self) -> Vec<String> {
-        let out = Command::new("gpg")
+        let out = clients::command("gpg")
             .arg("--homedir")
             .arg(&self.home)
             .args([
@@ -807,7 +823,7 @@ impl ReferenceAgent {
                 "--list-secret-keys",
             ])
             .stdin(Stdio::null())
-            .output()
+            .bounded_output()
             .unwrap();
         assert!(out.status.success(), "{}", super::text(&out));
         String::from_utf8_lossy(&out.stdout)
@@ -820,10 +836,11 @@ impl ReferenceAgent {
 
 impl Drop for ReferenceAgent {
     fn drop(&mut self) {
-        let _ = Command::new("gpgconf")
+        let _ = clients::command("gpgconf")
             .env("GNUPGHOME", &self.home)
             .args(["--kill", "gpg-agent"])
-            .output();
+            .bounded_output();
+        clients::discard_socket_dir(&self.home);
     }
 }
 

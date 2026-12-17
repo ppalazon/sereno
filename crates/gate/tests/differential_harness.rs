@@ -11,7 +11,8 @@
 mod common;
 
 use common::differential::{
-    AssuanReply, Deviation, Failure, SshReply, Verdict, compare, recorded, skip_not_run_unless,
+    AssuanReply, Deviation, Failure, Reply, SshReply, Verdict, compare, recorded,
+    skip_not_run_unless,
 };
 use sereno_gate::SocketKind;
 
@@ -175,7 +176,7 @@ fn a_skipped_row_is_visible_and_recorded_and_fails_when_the_tests_are_required()
         Verdict::NotRun("a prerequisite is missing".to_owned())
     );
 
-    let required = std::panic::catch_unwind(|| {
+    let required = common::clients::expect_panic(|| {
         skip_not_run_unless(
             true,
             &[SocketKind::Extra],
@@ -190,4 +191,28 @@ fn a_skipped_row_is_visible_and_recorded_and_fails_when_the_tests_are_required()
             .iter()
             .any(|row| row.case == "harness required row")
     );
+}
+
+#[test]
+fn a_signature_answer_is_shown_the_same_whatever_the_length_of_the_signature() {
+    // RSA signatures lose a leading zero byte now and then: the length is a volatile value.
+    let mut long = vec![14, 0, 0, 1, 0];
+    long.extend([1; 256]);
+    let mut short = long.clone();
+    short.pop();
+    assert_eq!(
+        SshReply::Frame(long).answer(),
+        SshReply::Frame(short).answer()
+    );
+}
+
+#[test]
+fn a_refusal_from_the_smartcard_daemon_is_shown_the_same_whatever_the_card_state() {
+    // Which error scdaemon gives depends on the reader it found and on what it did before.
+    assert_eq!(
+        err("ERR 100663406 Card removed <SCD>").answer(),
+        err("ERR 100696144 No such device <SCD>").answer()
+    );
+    // The error of the agent itself is shown as it is.
+    assert_eq!(err(FORBIDDEN).answer(), FORBIDDEN);
 }

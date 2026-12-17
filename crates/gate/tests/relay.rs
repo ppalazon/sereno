@@ -14,13 +14,13 @@ mod common;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{Launcher, RunningGate, TestHome, process_alive, sockets_below, text, wait_for};
+use common::clients::Bounded;
+use common::{Launcher, RunningGate, TestHome, process_alive, text, wait_for};
 use sereno_assuan::{Code, ErrorCode, Source};
-use sereno_gate::{Command, Error, Policy, SessionPolicy, Verdict};
+use sereno_gate::{Command, Error, Policy, SessionPolicy, SocketKind, Verdict};
 
 fn gate(home: &TestHome) -> RunningGate {
     RunningGate::start(home.config(), Launcher::Unisolated).unwrap()
@@ -38,12 +38,16 @@ fn gpg_sign_through_the_gate_with_an_unprotected_key() {
         .gpg(&["--sign", "--output"])
         .arg(&signed)
         .arg(&message)
-        .output()
+        .bounded_output()
         .unwrap();
     assert!(out.status.success(), "{}", text(&out));
     assert!(signed.metadata().unwrap().len() > 0);
 
-    let out = home.gpg(&["--verify"]).arg(&signed).output().unwrap();
+    let out = home
+        .gpg(&["--verify"])
+        .arg(&signed)
+        .bounded_output()
+        .unwrap();
     assert!(out.status.success(), "{}", text(&out));
     assert!(String::from_utf8_lossy(&out.stderr).contains("Good signature"));
     gate.stop();
@@ -61,12 +65,16 @@ fn gpg_decrypt_through_the_gate_relays_the_inquiry() {
         .gpg(&["--encrypt", "--recipient", &home.fingerprint(), "--output"])
         .arg(&cipher)
         .arg(&plain)
-        .output()
+        .bounded_output()
         .unwrap();
     assert!(out.status.success(), "{}", text(&out));
 
     // PKDECRYPT makes the agent send `INQUIRE CIPHERTEXT`, which the relay must carry both ways.
-    let out = home.gpg(&["--decrypt"]).arg(&cipher).output().unwrap();
+    let out = home
+        .gpg(&["--decrypt"])
+        .arg(&cipher)
+        .bounded_output()
+        .unwrap();
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(out.stdout, b"decrypted through the gate\n");
     gate.stop();
@@ -148,29 +156,24 @@ fn only_the_openpgp_socket_is_exposed() {
     let home = TestHome::with_key();
     let gate = gate(&home);
     // Use the agent the way gpg does, so it has every reason to open more sockets.
-    let out = home.gpg(&["--list-secret-keys"]).output().unwrap();
+    let out = home.gpg(&["--list-secret-keys"]).bounded_output().unwrap();
     assert!(out.status.success(), "{}", text(&out));
 
-    for name in [
-        "S.gpg-agent.ssh",
-        "S.gpg-agent.extra",
-        "S.gpg-agent.browser",
-    ] {
-        assert!(!home.home.join(name).exists(), "{name} exists");
-        assert!(UnixStream::connect(home.home.join(name)).is_err());
+    for kind in [SocketKind::Ssh, SocketKind::Extra, SocketKind::Browser] {
+        let path = home.socket_path(kind);
+        assert!(!path.exists(), "{} exists", path.display());
+        assert!(UnixStream::connect(&path).is_err());
     }
     // The public socket, the agent's own socket in its private directory and the Gate's control
     // socket for the pinentry (in the Gate's private directory, mode 0600). Nothing else.
-    let sockets = sockets_below(home.dir.path());
     let runtime = gate.runtime_dir.strip_prefix(home.dir.path()).unwrap();
-    assert_eq!(
-        sockets,
-        [
-            PathBuf::from("home/S.gpg-agent"),
-            runtime.join("agent/S.gpg-agent"),
-            runtime.join("control"),
-        ]
-    );
+    let mut expected = [
+        home.label(&home.public_socket()),
+        runtime.join("agent/S.gpg-agent"),
+        runtime.join("control"),
+    ];
+    expected.sort();
+    assert_eq!(home.host_sockets(), expected);
     let mode = fs::metadata(gate.runtime_dir.join("control"))
         .unwrap()
         .permissions()

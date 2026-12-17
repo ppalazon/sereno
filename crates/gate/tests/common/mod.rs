@@ -8,7 +8,9 @@
     clippy::panic
 )]
 
+pub mod clients;
 pub mod differential;
+pub mod executable;
 pub mod isolation;
 pub mod matrix;
 pub mod restricted;
@@ -26,6 +28,7 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use clients::Bounded;
 use sereno_gate::UnisolatedLauncher;
 use sereno_gate::{
     AgentLauncher, AllowAll, DisplayEnv, Error, Gate, GateConfig, NamespaceLauncher, Policy,
@@ -81,6 +84,12 @@ impl Launcher {
     }
 }
 
+impl Drop for TestHome {
+    fn drop(&mut self) {
+        clients::discard_socket_dir(&self.home);
+    }
+}
+
 /// A `GnuPG` home with a runtime directory next to it.
 pub struct TestHome {
     pub dir: TempDir,
@@ -131,7 +140,7 @@ impl TestHome {
                 usage,
                 "never",
             ])
-            .output()
+            .bounded_output()
             .unwrap();
         assert!(
             out.status.success(),
@@ -139,19 +148,18 @@ impl TestHome {
             text(&out)
         );
         // The agent that gpg started for key generation must not own the socket path.
-        let out = Command::new("gpgconf")
+        let out = clients::command("gpgconf")
             .env("GNUPGHOME", &this.home)
             .args(["--kill", "gpg-agent"])
-            .output()
+            .bounded_output()
             .unwrap();
         assert!(
             out.status.success(),
             "gpgconf --kill failed: {}",
             text(&out)
         );
-        wait_for(Duration::from_secs(10), || {
-            !this.home.join("S.gpg-agent").exists()
-        });
+        let public = this.public_socket();
+        wait_for(Duration::from_secs(10), || !public.exists());
         this
     }
 
@@ -163,23 +171,45 @@ impl TestHome {
         }
     }
 
+    /// The `OpenPGP` socket of this home: where `gpgconf` says, which is the home only when
+    /// `GnuPG` has no better directory for it.
     pub fn public_socket(&self) -> PathBuf {
-        self.home.join("S.gpg-agent")
+        self.socket_path(SocketKind::OpenPgp)
     }
 
     /// The path `gpgconf` reports for the Socket `kind` in this home.
     pub fn socket_path(&self, kind: SocketKind) -> PathBuf {
-        let out = Command::new("gpgconf")
-            .env("GNUPGHOME", &self.home)
-            .args(["--list-dirs", kind.gpgconf_dir()])
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&out.stdout).trim_end().into()
+        clients::gpgconf_dir(&self.home, kind.gpgconf_dir())
+    }
+
+    /// Every Unix socket of this test on the host, named by [`Self::label`]: those below the
+    /// test's directory, and those in the socket directory `GnuPG` chose when that is elsewhere.
+    pub fn host_sockets(&self) -> Vec<PathBuf> {
+        let mut all: Vec<PathBuf> = sockets_below(self.dir.path());
+        let socket_dir = clients::gpgconf_dir(&self.home, "socketdir");
+        if !socket_dir.starts_with(self.dir.path()) {
+            all.extend(
+                sockets_below(&socket_dir)
+                    .into_iter()
+                    .map(|name| Path::new("socketdir").join(name)),
+            );
+        }
+        all.sort();
+        all
+    }
+
+    /// The name [`Self::host_sockets`] gives the socket at `path`.
+    pub fn label(&self, path: &Path) -> PathBuf {
+        if let Ok(inside) = path.strip_prefix(self.dir.path()) {
+            return inside.to_path_buf();
+        }
+        let socket_dir = clients::gpgconf_dir(&self.home, "socketdir");
+        Path::new("socketdir").join(path.strip_prefix(socket_dir).unwrap())
     }
 
     /// `gpg` without `--no-autostart`: for preparing the home only.
     pub fn gpg_raw(&self, args: &[&str]) -> Command {
-        let mut command = Command::new("gpg");
+        let mut command = clients::command("gpg");
         command.arg("--homedir").arg(&self.home).args(args);
         command.stdin(Stdio::null());
         command
@@ -188,7 +218,7 @@ impl TestHome {
     /// `gpg` that fails instead of starting an agent of its own, so it can only succeed through
     /// the Gate.
     pub fn gpg(&self, args: &[&str]) -> Command {
-        let mut command = Command::new("gpg");
+        let mut command = clients::command("gpg");
         command
             .arg("--homedir")
             .arg(&self.home)
@@ -206,7 +236,7 @@ impl TestHome {
     pub fn fingerprint(&self) -> String {
         let out = self
             .gpg_raw(&["--batch", "--with-colons", "--list-secret-keys"])
-            .output()
+            .bounded_output()
             .unwrap();
         String::from_utf8_lossy(&out.stdout)
             .lines()
@@ -451,7 +481,7 @@ pub fn user_namespaces_available() -> bool {
 }
 
 // The visible skip is shared with the pinentry crate's tests, which include the file by path.
-mod skip;
+pub(crate) mod skip;
 pub(crate) use skip::{security_tests_required, skipped, skipped_unless};
 
 /// Names of every Unix socket below `root`, as paths relative to it.
@@ -539,7 +569,7 @@ impl Drop for Xvfb {
 pub fn keygrips(home: &TestHome) -> Vec<String> {
     let out = home
         .gpg(&["--with-colons", "--with-keygrip", "--list-secret-keys"])
-        .output()
+        .bounded_output()
         .unwrap();
     assert!(out.status.success(), "{}", text(&out));
     String::from_utf8_lossy(&out.stdout)

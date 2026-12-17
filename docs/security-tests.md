@@ -11,10 +11,10 @@ The host of the last run that wrote this document:
 <!-- host:begin -->
 - GnuPG: gpg-agent (GnuPG) 2.4.9
 - Kernel: Linux 7.3.7-zen1-1-zen
-- User namespaces: not available
-- Rows: 762 ran, 8 did not run
+- User namespaces: available
+- Rows: 770 ran, 0 did not run
 
-This was not a full run. A row marked `not run` was not checked on this host, so nothing is claimed for it.
+This was a full run: every row ran.
 <!-- host:end -->
 
 The GnuPG version matters: the reference answers come from that agent. A different version can change them.
@@ -138,7 +138,7 @@ The Gate's OpenPGP table refuses these commands, and the extra and browser Socke
 
 Sockets: extra, browser. Gate answer: `Not supported`.
 
-The agent behind the Gate runs without a smartcard daemon. Every `SCD` command gets one answer, which `gpg` tolerates. In the matrix the reference refuses `SCD SERIALNO` and `SCD GETATTR KEY-FPR` because there is no card, and answers `OK` to `SCD KEYINFO --list=encr`. Only that last row is a deviation.
+The agent behind the Gate runs without a smartcard daemon. Every `SCD` command gets one answer, which `gpg` tolerates. In the matrix the reference refuses `SCD SERIALNO` and `SCD GETATTR KEY-FPR` because there is no card (the matrix shows `ERR <SCD>`: the error code depends on what scdaemon found), and answers `OK` to `SCD KEYINFO --list=encr`. Only that last row is a deviation.
 
 ### INPUT, OUTPUT
 
@@ -195,8 +195,8 @@ One row per case and Socket. The matrix is generated: see [How to run](#how-to-r
 <!-- matrix:begin -->
 | Socket | Command or type | Reference answer | Gate answer | Verdict |
 |---|---|---|---|---|
-| openpgp | `real namespaces: the agent's socket is hidden from the host and the Gate relays` | not run | not run | not run: this host refuses unprivileged user namespaces; the real isolation is NOT verified |
-| openpgp | `real namespaces: gpg signs through the Gate` | not run | not run | not run: this host refuses unprivileged user namespaces; signing through the real launcher is NOT verified |
+| openpgp | `real namespaces: the agent's socket is hidden from the host and the Gate relays` | - | `the host holds only the Gate's sockets and the control socket` | verified |
+| openpgp | `real namespaces: gpg signs through the Gate` | - | `a signature was made` | verified |
 | extra | `NOP` | `OK` | `OK` | same |
 | extra | ` NOP` | `ERR 67109140 IPC syntax error <GPG Agent> - leading white-space` | `ERR 67109140 IPC syntax error <GPG Agent>` | same |
 | extra | `NOP extra` | `OK` | `OK` | same |
@@ -241,8 +241,8 @@ One row per case and Socket. The matrix is generated: see [How to run](#how-to-r
 | extra | `ISTRUSTED 0123456789ABCDEF0123456789ABCDEF01234567` | `ERR 67108962 Not trusted <GPG Agent>` | `ERR 67109115 Forbidden <GPG Agent>` | both refuse |
 | extra | `GET_PASSPHRASE --no-ask cache-id err prompt desc` | `ERR 67108922 No data <GPG Agent>` | `ERR 67109115 Forbidden <GPG Agent>` | both refuse |
 | extra | `GET_PASSPHRASE` | `ERR 67109144 IPC parameter error <GPG Agent> - invalid length of cacheID` | `ERR 67109115 Forbidden <GPG Agent>` | both refuse |
-| extra | `SCD SERIALNO` | `ERR 100696144 No such device <SCD>` | `ERR 67108924 Not supported <GPG Agent>` | both refuse |
-| extra | `SCD GETATTR KEY-FPR` | `ERR 100663406 Card removed <SCD>` | `ERR 67108924 Not supported <GPG Agent>` | both refuse |
+| extra | `SCD SERIALNO` | `ERR <SCD>` | `ERR 67108924 Not supported <GPG Agent>` | both refuse |
+| extra | `SCD GETATTR KEY-FPR` | `ERR <SCD>` | `ERR 67108924 Not supported <GPG Agent>` | both refuse |
 | extra | `SCD KEYINFO --list=encr` | `OK` | `ERR 67108924 Not supported <GPG Agent>` | stricter: SCD |
 | extra | `GETEVENTCOUNTER` | `ERR 67109115 Forbidden <GPG Agent>` | `ERR 67109115 Forbidden <GPG Agent>` | same |
 | extra | `GENKEY` | `ERR 67109115 Forbidden <GPG Agent>` | `ERR 67109115 Forbidden <GPG Agent>` | same |
@@ -312,8 +312,8 @@ One row per case and Socket. The matrix is generated: see [How to run](#how-to-r
 | extra | `GETINFO getenv HOME` | `ERR 67109115 Forbidden <GPG Agent>` | `ERR 67109115 Forbidden <GPG Agent>` | same |
 | extra | `GETINFO connections` | `ERR 67109115 Forbidden <GPG Agent>` | `ERR 67109115 Forbidden <GPG Agent>` | same |
 | extra | `GETINFO no_such_name` | `ERR 67109115 Forbidden <GPG Agent>` | `ERR 67109115 Forbidden <GPG Agent>` | same |
-| extra | `real program: the extra socket exists only with --enable-extra-socket` | not run | not run | not run: this host refuses unprivileged user namespaces; the real sereno-gate program is NOT verified |
-| extra | `real namespaces: the agent gets no extra socket of its own` | not run | not run | not run: this host refuses unprivileged user namespaces; the extra socket in real namespaces is NOT verified |
+| extra | `real program: the extra socket exists only with --enable-extra-socket` | - | `absent without the flag, listening with it` | verified |
+| extra | `real namespaces: the agent gets no extra socket of its own` | - | `the host holds only the Gate's sockets and the control socket` | verified |
 | browser | `NOP` | `OK` | `OK` | same |
 | browser | ` NOP` | `ERR 67109140 IPC syntax error <GPG Agent> - leading white-space` | `ERR 67109140 IPC syntax error <GPG Agent>` | same |
 | browser | `NOP extra` | `OK` | `OK` | same |
@@ -358,8 +358,8 @@ One row per case and Socket. The matrix is generated: see [How to run](#how-to-r
 | browser | `ISTRUSTED 0123456789ABCDEF0123456789ABCDEF01234567` | `ERR 67108962 Not trusted <GPG Agent>` | `ERR 67109115 Forbidden <GPG Agent>` | both refuse |
 | browser | `GET_PASSPHRASE --no-ask cache-id err prompt desc` | `ERR 67108922 No data <GPG Agent>` | `ERR 67109115 Forbidden <GPG Agent>` | both refuse |
 | browser | `GET_PASSPHRASE` | `ERR 67109144 IPC parameter error <GPG Agent> - invalid length of cacheID` | `ERR 67109115 Forbidden <GPG Agent>` | both refuse |
-| browser | `SCD SERIALNO` | `ERR 100696144 No such device <SCD>` | `ERR 67108924 Not supported <GPG Agent>` | both refuse |
-| browser | `SCD GETATTR KEY-FPR` | `ERR 100663406 Card removed <SCD>` | `ERR 67108924 Not supported <GPG Agent>` | both refuse |
+| browser | `SCD SERIALNO` | `ERR <SCD>` | `ERR 67108924 Not supported <GPG Agent>` | both refuse |
+| browser | `SCD GETATTR KEY-FPR` | `ERR <SCD>` | `ERR 67108924 Not supported <GPG Agent>` | both refuse |
 | browser | `SCD KEYINFO --list=encr` | `OK` | `ERR 67108924 Not supported <GPG Agent>` | stricter: SCD |
 | browser | `GETEVENTCOUNTER` | `ERR 67109115 Forbidden <GPG Agent>` | `ERR 67109115 Forbidden <GPG Agent>` | same |
 | browser | `GENKEY` | `ERR 67109115 Forbidden <GPG Agent>` | `ERR 67109115 Forbidden <GPG Agent>` | same |
@@ -429,8 +429,8 @@ One row per case and Socket. The matrix is generated: see [How to run](#how-to-r
 | browser | `GETINFO getenv HOME` | `ERR 67109115 Forbidden <GPG Agent>` | `ERR 67109115 Forbidden <GPG Agent>` | same |
 | browser | `GETINFO connections` | `ERR 67109115 Forbidden <GPG Agent>` | `ERR 67109115 Forbidden <GPG Agent>` | same |
 | browser | `GETINFO no_such_name` | `ERR 67109115 Forbidden <GPG Agent>` | `ERR 67109115 Forbidden <GPG Agent>` | same |
-| browser | `real program: the browser socket exists only with --enable-browser-socket` | not run | not run | not run: this host refuses unprivileged user namespaces; the real sereno-gate program is NOT verified |
-| browser | `real namespaces: the agent gets no browser socket of its own` | not run | not run | not run: this host refuses unprivileged user namespaces; the browser socket in real namespaces is NOT verified |
+| browser | `real program: the browser socket exists only with --enable-browser-socket` | - | `absent without the flag, listening with it` | verified |
+| browser | `real namespaces: the agent gets no browser socket of its own` | - | `the host holds only the Gate's sockets and the control socket` | verified |
 | ssh | `ssh type 0` | `FAILURE` | `FAILURE` | same |
 | ssh | `ssh type 0 with a body` | `FAILURE` | `FAILURE` | same |
 | ssh | `ssh type 1` | `FAILURE` | `FAILURE` | same |
@@ -953,16 +953,16 @@ One row per case and Socket. The matrix is generated: see [How to run](#how-to-r
 | ssh | `ssh type 27 ssh-env@gnupg.org` | `SUCCESS` | `FAILURE` | stricter: ssh types 17, 18, 19, 22, 23, 25, 27 |
 | ssh | `ssh type 27 ssh-env@gnupg.org with a value` | `FAILURE` | `FAILURE` | same |
 | ssh | `ssh type 18 with a listed key` | `SUCCESS` | `FAILURE` | stricter: ssh types 17, 18, 19, 22, 23, 25, 27 |
-| ssh | `ssh type 13 sign with a listed key` | `type 14 (88 bytes)` | `type 14 (88 bytes)` | same |
-| ssh | `ssh type 13 sign with rsa flags 0x00` | `type 14 (276 bytes)` | `type 14 (276 bytes)` | same |
-| ssh | `ssh type 13 sign with rsa flags 0x02` | `type 14 (281 bytes)` | `type 14 (281 bytes)` | same |
-| ssh | `ssh type 13 sign with rsa flags 0x04` | `type 14 (281 bytes)` | `type 14 (281 bytes)` | same |
+| ssh | `ssh type 13 sign with a listed key` | `type 14` | `type 14` | same |
+| ssh | `ssh type 13 sign with rsa flags 0x00` | `type 14` | `type 14` | same |
+| ssh | `ssh type 13 sign with rsa flags 0x02` | `type 14` | `type 14` | same |
+| ssh | `ssh type 13 sign with rsa flags 0x04` | `type 14` | `type 14` | same |
 | ssh | `ssh type 13 sign with rsa flags 0x1` | `FAILURE` | `FAILURE` | same |
 | ssh | `ssh type 13 sign with rsa flags 0x3` | `FAILURE` | `FAILURE` | same |
 | ssh | `ssh type 13 sign with rsa flags 0x8` | `FAILURE` | `FAILURE` | same |
 | ssh | `ssh type 13 sign with rsa flags 0x80000000` | `FAILURE` | `FAILURE` | same |
 | ssh | `ssh type 13 sign with rsa flags 0xffffffff` | `FAILURE` | `FAILURE` | same |
-| ssh | `ssh type 13 sign with a key that is not an ssh key` | `type 14 (88 bytes)` | `FAILURE` | stricter: ssh sign with a key not listed as an ssh key |
-| ssh | `real program: the ssh socket exists only with --enable-ssh-socket` | not run | not run | not run: this host refuses unprivileged user namespaces; the real sereno-gate program is NOT verified |
-| ssh | `real namespaces: the agent's ssh socket is reachable only through the Gate` | not run | not run | not run: this host refuses unprivileged user namespaces; the ssh socket in real namespaces is NOT verified |
+| ssh | `ssh type 13 sign with a key that is not an ssh key` | `type 14` | `FAILURE` | stricter: ssh sign with a key not listed as an ssh key |
+| ssh | `real program: the ssh socket exists only with --enable-ssh-socket` | - | `absent without the flag, listening with it` | verified |
+| ssh | `real namespaces: the agent's ssh socket is reachable only through the Gate` | - | `the host holds only the Gate's sockets and the control socket` | verified |
 <!-- matrix:end -->

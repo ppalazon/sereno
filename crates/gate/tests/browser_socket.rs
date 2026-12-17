@@ -18,17 +18,8 @@ use std::sync::Arc;
 use common::{Launcher, RunningGate, TestHome};
 use sereno_gate::{CommandPolicy, DisplayEnv, Error, SocketKind};
 
-fn socket_path(home: &TestHome, name: &str) -> PathBuf {
-    let out = Command::new("gpgconf")
-        .env("GNUPGHOME", &home.home)
-        .args(["--list-dirs", name])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout).trim_end().into()
-}
-
 fn browser_path(home: &TestHome) -> PathBuf {
-    socket_path(home, "agent-browser-socket")
+    home.socket_path(SocketKind::Browser)
 }
 
 #[test]
@@ -50,7 +41,7 @@ fn the_browser_socket_exists_only_when_enabled_and_at_the_gpgconf_path() {
         None,
         "each Socket has its own flag"
     );
-    assert!(!socket_path(&home, "agent-extra-socket").exists());
+    assert!(!home.socket_path(SocketKind::Extra).exists());
     let mut client = gate.client_on(SocketKind::Browser);
     assert!(client.line().unwrap().starts_with("OK "));
     assert_eq!(client.command("NOP"), ["OK"]);

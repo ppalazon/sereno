@@ -28,10 +28,16 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+// The real programs the tests run: no terminal, no waiting for a person. Shared with the
+// Gate's tests.
+#[path = "../../gate/tests/common/clients.rs"]
+mod clients;
+
 // The one definition of a visible skip, shared with the Gate's tests.
 #[path = "../../gate/tests/common/skip.rs"]
 mod skip;
 
+use clients::{Bounded, BoundedChild};
 use sereno_dialog::testing::{X, Xvfb};
 use sereno_gate::{
     AccessConfig, AccessControl, CommandPolicy, DisplayEnv, Error, Gate, GateConfig,
@@ -212,7 +218,7 @@ impl Fixture {
             backend: Backend::Program { child, journal },
         };
         // The Gate is ready when it answers on the public socket.
-        let socket = fixture.home.join("S.gpg-agent");
+        let socket = clients::gpgconf_dir(&fixture.home, "agent-socket");
         let deadline = Instant::now() + WAIT;
         while UnixStream::connect(&socket).is_err() {
             let exited = match &mut fixture.backend {
@@ -235,7 +241,7 @@ impl Fixture {
 
     /// `gpg` that fails instead of starting an agent of its own, so it works only through the Gate.
     fn gpg(&self, args: &[&str]) -> Command {
-        let mut command = Command::new("gpg");
+        let mut command = clients::command("gpg");
         command
             .arg("--homedir")
             .arg(&self.home)
@@ -296,12 +302,12 @@ impl Fixture {
     /// An empty repository whose commits are signed by the home's key.
     fn git_repo(&self) -> PathBuf {
         let repo = self.dir.path().join("repo");
-        let out = Command::new("git")
+        let out = clients::command("git")
             .args(["init", "-q"])
             .arg(&repo)
             .env("GIT_CONFIG_GLOBAL", self.dir.path().join("gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
+            .bounded_output()
             .unwrap();
         assert!(out.status.success(), "{}", text(&out));
         repo
@@ -310,7 +316,7 @@ impl Fixture {
     /// A shell that runs `git commit -S` once per message: the shell is the Requester of every
     /// commit, as an interactive shell or a build script would be.
     fn git_commits_under_shell(&self, repo: &Path, messages: &[&str]) -> Child {
-        Command::new("sh")
+        clients::command("sh")
             .args([
                 "-c",
                 "set -e; for m in \"$@\"; do git commit -q --allow-empty -S -m \"$m\"; done",
@@ -330,13 +336,13 @@ impl Fixture {
 
     /// The signature status letters (`%G?`) of the commits, newest first.
     fn commit_signatures(&self, repo: &Path) -> String {
-        let out = Command::new("git")
+        let out = clients::command("git")
             .args(["log", "--format=%G?"])
             .current_dir(repo)
             .env("GNUPGHOME", &self.home)
             .env("GIT_CONFIG_GLOBAL", self.dir.path().join("gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
+            .bounded_output()
             .unwrap();
         assert!(out.status.success(), "{}", text(&out));
         String::from_utf8_lossy(&out.stdout)
@@ -378,6 +384,7 @@ impl Drop for Fixture {
                 let _ = child.wait();
             }
         }
+        clients::discard_socket_dir(&self.home);
     }
 }
 
@@ -390,7 +397,7 @@ fn prepare_home() -> (TempDir, PathBuf, PathBuf) {
     for path in [&home, &runtime] {
         fs::DirBuilder::new().mode(0o700).create(path).unwrap();
     }
-    let out = Command::new("gpg")
+    let out = clients::command("gpg")
         .arg("--homedir")
         .arg(&home)
         .args([
@@ -406,15 +413,15 @@ fn prepare_home() -> (TempDir, PathBuf, PathBuf) {
             "never",
         ])
         .stdin(Stdio::null())
-        .output()
+        .bounded_output()
         .unwrap();
     assert!(out.status.success(), "{}", text(&out));
-    let out = Command::new("gpg")
+    let out = clients::command("gpg")
         .arg("--homedir")
         .arg(&home)
         .args(["--batch", "--with-colons", "--list-secret-keys"])
         .stdin(Stdio::null())
-        .output()
+        .bounded_output()
         .unwrap();
     let fingerprint = String::from_utf8_lossy(&out.stdout)
         .lines()
@@ -423,13 +430,14 @@ fn prepare_home() -> (TempDir, PathBuf, PathBuf) {
         .expect("a fingerprint")
         .to_owned();
     // The agent gpg started for key generation must not own the socket path.
-    let out = Command::new("gpgconf")
+    let out = clients::command("gpgconf")
         .env("GNUPGHOME", &home)
         .args(["--kill", "gpg-agent"])
-        .output()
+        .bounded_output()
         .unwrap();
     assert!(out.status.success(), "{}", text(&out));
-    wait_for(|| !home.join("S.gpg-agent").exists());
+    let socket = clients::gpgconf_dir(&home, "agent-socket");
+    wait_for(|| !socket.exists());
     // `git` runs `gpg` without options: the home says never to start an agent of its own.
     fs::write(home.join("gpg.conf"), "no-autostart\n").unwrap();
     let mut gitconfig = fs::File::create(dir.path().join("gitconfig")).unwrap();
@@ -470,7 +478,7 @@ fn wait_for(mut condition: impl FnMut() -> bool) {
 
 /// `gpg` must finish by itself; a hang means the dialog or the agent is stuck.
 fn finish(child: Child) -> Output {
-    child.wait_with_output().unwrap()
+    child.wait_output_bounded().unwrap()
 }
 
 #[test]
@@ -486,7 +494,11 @@ fn a_protected_key_signs_after_the_passphrase_is_typed_into_the_dialog() {
     assert!(out.status.success(), "{}", text(&out));
     assert!(signed.metadata().unwrap().len() > 0);
 
-    let verify = fixture.gpg(&["--verify"]).arg(&signed).output().unwrap();
+    let verify = fixture
+        .gpg(&["--verify"])
+        .arg(&signed)
+        .bounded_output()
+        .unwrap();
     assert!(verify.status.success(), "{}", text(&verify));
     assert!(String::from_utf8_lossy(&verify.stderr).contains("Good signature"));
     assert!(!x.window_exists(TITLE), "the dialog must close");
@@ -535,7 +547,7 @@ fn cancelling_the_dialog_fails_gpg_cleanly() {
 
 /// A `gpg --sign` run started through a shell: the shell is its Requester.
 fn sign_under_shell(fixture: &Fixture, message: &Path, output: &Path) -> Child {
-    let mut command = Command::new("sh");
+    let mut command = clients::command("sh");
     command
         .args(["-c", "gpg \"$@\"; exit $?", "sh", "--homedir"])
         .arg(&fixture.home)
@@ -740,14 +752,15 @@ both_ways!(lockout);
 fn remote_gpg_over_the_extra_socket(fixture: &Fixture) {
     let remote = fixture.dir.path().join("remote");
     fs::DirBuilder::new().mode(0o700).create(&remote).unwrap();
-    let public = Command::new("gpg")
+    let _remote_sockets = clients::SocketDirGuard::new(&remote);
+    let public = clients::command("gpg")
         .arg("--homedir")
         .arg(&fixture.home)
         .args(["--batch", "--no-autostart", "--export"])
-        .output()
+        .bounded_output()
         .unwrap();
     assert!(public.status.success() && !public.stdout.is_empty());
-    let mut import = Command::new("gpg")
+    let mut import = clients::command("gpg")
         .arg("--homedir")
         .arg(&remote)
         .args(["--batch", "--no-autostart", "--import"])
@@ -764,14 +777,14 @@ fn remote_gpg_over_the_extra_socket(fixture: &Fixture) {
         .unwrap();
     assert!(import.wait().unwrap().success());
     std::os::unix::fs::symlink(
-        fixture.home.join("S.gpg-agent.extra"),
-        remote.join("S.gpg-agent"),
+        clients::gpgconf_dir(&fixture.home, "agent-extra-socket"),
+        clients::gpgconf_dir(&remote, "agent-socket"),
     )
     .unwrap();
 
     let message = fixture.message();
     let signed = fixture.dir.path().join("remote.gpg");
-    let gpg = Command::new("gpg")
+    let gpg = clients::command("gpg")
         .arg("--homedir")
         .arg(&remote)
         .args([
@@ -798,7 +811,11 @@ fn remote_gpg_over_the_extra_socket(fixture: &Fixture) {
     let out = finish(gpg);
     assert!(out.status.success(), "{}", text(&out));
     assert!(signed.metadata().unwrap().len() > 0);
-    let verify = fixture.gpg(&["--verify"]).arg(&signed).output().unwrap();
+    let verify = fixture
+        .gpg(&["--verify"])
+        .arg(&signed)
+        .bounded_output()
+        .unwrap();
     assert!(verify.status.success(), "{}", text(&verify));
     assert!(String::from_utf8_lossy(&verify.stderr).contains("Good signature"));
 

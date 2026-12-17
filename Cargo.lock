@@ -223,6 +223,7 @@ dependencies = [
 name = "sereno-assuan"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "proptest",
 ]
 
@@ -261,6 +262,7 @@ dependencies = [
 name = "sereno-pinentry"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "rustix",
  "sereno-assuan",
  "sereno-control",

@@ -1,8 +1,11 @@
 //! The namespace launcher: refusal where namespaces are missing, isolation where they exist.
 //!
 //! Which half runs depends on the host. A host that refuses unprivileged user namespaces runs the
-//! refusal tests. A host that allows them runs the `real_namespace_*` tests. Whichever half cannot
-//! run prints a `SKIPPED:` line to stderr, so a green run never hides what was not verified.
+//! refusal tests; on a host that allows them there is no refusal to observe, so they print a
+//! `NOT APPLICABLE:` line and pass, also under `SERENO_REQUIRE_SECURITY_TESTS=1`. A host that
+//! allows user namespaces runs the `real_namespace_*` tests; on a host that refuses them they print
+//! a `SKIPPED:` line, which that variable turns into a failure. Both lines go to stderr, so a green
+//! run never hides what was not verified.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -16,15 +19,16 @@ use std::fs;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{Launcher, RunningGate, TestHome, skipped, text, user_namespaces_available};
+use common::skip::not_applicable;
+use common::{Launcher, RunningGate, TestHome, text, user_namespaces_available};
 use sereno_gate::Error;
 
 #[test]
 fn the_gate_refuses_to_start_without_user_namespaces() {
     if user_namespaces_available() {
-        skipped(
+        not_applicable(
             "the_gate_refuses_to_start_without_user_namespaces",
-            "this host allows user namespaces, so the refusal cannot be observed here",
+            "this host allows user namespaces, so there is no refusal to observe",
         );
         return;
     }
@@ -46,9 +50,9 @@ fn the_gate_refuses_to_start_without_user_namespaces() {
 #[test]
 fn the_gate_program_refuses_to_start_without_user_namespaces() {
     if user_namespaces_available() {
-        skipped(
+        not_applicable(
             "the_gate_program_refuses_to_start_without_user_namespaces",
-            "this host allows user namespaces, so the refusal cannot be observed here",
+            "this host allows user namespaces, so there is no refusal to observe",
         );
         return;
     }

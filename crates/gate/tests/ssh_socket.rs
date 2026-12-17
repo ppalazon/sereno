@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use common::clients::{self, Bounded};
 use common::{Launcher, RunningGate, TestHome, skipped, sockets_below};
 use sereno_gate::{Error, SocketKind};
 
@@ -256,16 +257,20 @@ fn have(tool: &str) -> bool {
         .is_ok()
 }
 
-/// `ssh-add` against the agent at `socket`; it never asks a question.
-fn ssh_add(socket: &Path, args: &[&Path]) -> Output {
-    Command::new("ssh-add")
+/// `ssh-add` against the agent at `socket`, with `answers` on its standard input for what it
+/// asks (a lock password). It has no terminal to ask on, and without answers a question fails.
+fn ssh_add_answering(socket: &Path, args: &[&Path], answers: &[u8]) -> Output {
+    clients::command("ssh-add")
         .args(args)
         .env("SSH_AUTH_SOCK", socket)
-        .env_remove("SSH_ASKPASS")
         .env_remove("DISPLAY")
-        .stdin(Stdio::null())
-        .output()
+        .bounded_output_fed(answers)
         .unwrap()
+}
+
+/// `ssh-add` against the agent at `socket`; it never asks a question.
+fn ssh_add(socket: &Path, args: &[&Path]) -> Output {
+    ssh_add_answering(socket, args, b"")
 }
 
 #[test]
@@ -337,10 +342,10 @@ fn adding_removing_and_the_env_extension_are_refused_and_change_nothing() {
     let gate = fixture.gate.socket(SocketKind::Ssh).unwrap().to_path_buf();
     let scratch = common::TempDir::new("sshkey");
     let key = scratch.path().join("id");
-    let out = Command::new("ssh-keygen")
+    let out = clients::command("ssh-keygen")
         .args(["-q", "-t", "ed25519", "-N", "", "-f"])
         .arg(&key)
-        .output()
+        .bounded_output()
         .unwrap();
     assert!(out.status.success(), "{}", common::text(&out));
     let public = scratch.path().join("id.pub");
@@ -350,19 +355,34 @@ fn adding_removing_and_the_env_extension_are_refused_and_change_nothing() {
     fs::write(&listed, &out.stdout).unwrap();
 
     let before = agent_state(&fixture);
-    let attempts: [(&str, Vec<&Path>); 5] = [
-        ("add identity", vec![&key]),
+    // `ssh-add -x` and `-X` ask for a password, twice for `-x`: they get one, so the request
+    // reaches the Gate and the Gate's refusal is what fails them.
+    let attempts: [(&str, Vec<&Path>, &[u8]); 6] = [
+        ("add identity", vec![&key], b""),
         (
             "remove an unlisted identity",
             vec![Path::new("-d"), &public],
+            b"",
         ),
-        ("remove the listed identity", vec![Path::new("-d"), &listed]),
-        ("remove all identities", vec![Path::new("-D")]),
-        ("lock", vec![Path::new("-x")]),
+        (
+            "remove the listed identity",
+            vec![Path::new("-d"), &listed],
+            b"",
+        ),
+        ("remove all identities", vec![Path::new("-D")], b""),
+        ("lock", vec![Path::new("-x")], b"secret\nsecret\n"),
+        ("unlock", vec![Path::new("-X")], b"secret\n"),
     ];
-    for (what, args) in attempts {
-        let out = ssh_add(&gate, &args);
+    for (what, args, answers) in attempts {
+        let out = ssh_add_answering(&gate, &args, answers);
         assert_eq!(out.status.code(), Some(1), "{what}: {}", common::text(&out));
+        if !answers.is_empty() {
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("agent refused operation"),
+                "{what}: the agent did not refuse: {}",
+                common::text(&out)
+            );
+        }
     }
     // ssh-env@gnupg.org, with and without a value.
     for (id, request) in framing_probes() {

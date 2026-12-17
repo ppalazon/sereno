@@ -13,10 +13,11 @@
 mod common;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use common::clients::Bounded;
+use common::executable::write_executable;
 use common::{Client, Launcher, RunningGate, TestHome, Xvfb, keygrips, process_alive, text};
 use sereno_gate::{
     Audit, AuditEvent, Command, CommandPolicy, DisplayEnv, GateDecision, GatedOperation,
@@ -67,8 +68,7 @@ done
 "#,
             log = log.display()
         );
-        fs::write(&program, script).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&program, &script, 0o755);
         Self { program, log }
     }
 
@@ -123,7 +123,7 @@ fn gpg_with_evil_environment(home: &TestHome, args: &[&str]) -> std::process::Ou
         .env("XMODIFIERS", "@im=evil")
         .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/evil")
         .env("WAYLAND_DISPLAY", "evil")
-        .output()
+        .bounded_output()
         .unwrap()
 }
 
@@ -445,7 +445,7 @@ fn real_gpg_signs_and_decrypts_through_the_policy() {
     assert!(out.status.success(), "{}", text(&out));
     let out = home
         .gpg(&["--verify", signed.to_str().unwrap()])
-        .output()
+        .bounded_output()
         .unwrap();
     assert!(out.status.success(), "{}", text(&out));
 
@@ -458,7 +458,7 @@ fn real_gpg_signs_and_decrypts_through_the_policy() {
             cipher.to_str().unwrap(),
             plain.to_str().unwrap(),
         ])
-        .output()
+        .bounded_output()
         .unwrap();
     assert!(out.status.success(), "{}", text(&out));
     let out = gpg_with_evil_environment(&home, &["--decrypt", cipher.to_str().unwrap()]);
@@ -481,7 +481,7 @@ fn real_gpg_works_with_an_unprotected_key_and_lists_keys() {
     let plain = home.dir.path().join("plain");
     let signed = home.dir.path().join("plain.gpg");
     fs::write(&plain, "unprotected\n").unwrap();
-    let out = home.gpg(&["--list-secret-keys"]).output().unwrap();
+    let out = home.gpg(&["--list-secret-keys"]).bounded_output().unwrap();
     assert!(out.status.success(), "{}", text(&out));
     let out = home
         .gpg(&[
@@ -490,7 +490,7 @@ fn real_gpg_works_with_an_unprotected_key_and_lists_keys() {
             signed.to_str().unwrap(),
             plain.to_str().unwrap(),
         ])
-        .output()
+        .bounded_output()
         .unwrap();
     assert!(out.status.success(), "{}", text(&out));
     gate.stop();
@@ -573,7 +573,7 @@ fn a_gated_command_without_a_usable_display_fails_closed() {
                 signed.to_str().unwrap(),
                 plain.to_str().unwrap(),
             ])
-            .output()
+            .bounded_output()
             .unwrap();
         assert!(!out.status.success(), "{display:?}: {}", text(&out));
         assert!(!signed.exists());

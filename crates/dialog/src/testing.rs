@@ -28,6 +28,9 @@ use xkeysym::Keysym;
 pub struct Xvfb {
     display: String,
     child: Child,
+    /// Owns the CRTC mode made by [`start_sized`](Xvfb::start_sized): the server deletes a mode,
+    /// and puts the CRTC back, when the client that created it disconnects.
+    _mode_owner: X,
 }
 
 impl Xvfb {
@@ -61,9 +64,13 @@ impl Xvfb {
             .read_line(&mut line)
             .expect("Xvfb did not report a display");
         let number: u32 = line.trim().parse().expect("Xvfb display number");
+        let display = format!(":{number}");
+        let owner = X::connect(&display);
+        owner.fit_crtc_to_screen(width, height);
         Self {
-            display: format!(":{number}"),
+            display,
             child,
+            _mode_owner: owner,
         }
     }
 
@@ -96,6 +103,65 @@ impl X {
         let (conn, screen) = RustConnection::connect(Some(display)).expect("connect to X");
         let root = conn.setup().roots[screen].root;
         Self { conn, root }
+    }
+
+    /// Makes the one `RandR` CRTC cover the whole `width` x `height` screen.
+    ///
+    /// `Xvfb` gives its output a fixed 1280x1024 mode whatever `-screen` says, and the server
+    /// confines the pointer to the CRTCs, so on a wider screen the pointer could never leave the
+    /// first 1280 pixels. A real multi-monitor desktop has CRTCs over all of its screen.
+    fn fit_crtc_to_screen(&self, width: u32, height: u32) {
+        use x11rb::protocol::randr::{ConnectionExt as _, ModeFlag, ModeInfo, Rotation};
+        let size = |value: u32| u16::try_from(value).expect("screen size fits a CARD16");
+        let resources = self
+            .conn
+            .randr_get_screen_resources(self.root)
+            .unwrap()
+            .reply()
+            .unwrap();
+        let (crtc, output) = (resources.crtcs[0], resources.outputs[0]);
+        let name = format!("{width}x{height}");
+        let mode = ModeInfo {
+            id: 0,
+            width: size(width),
+            height: size(height),
+            dot_clock: 0,
+            hsync_start: 0,
+            hsync_end: 0,
+            htotal: 0,
+            hskew: 0,
+            vsync_start: 0,
+            vsync_end: 0,
+            vtotal: 0,
+            name_len: u16::try_from(name.len()).unwrap(),
+            mode_flags: ModeFlag::from(0_u8),
+        };
+        let mode = self
+            .conn
+            .randr_create_mode(self.root, mode, name.as_bytes())
+            .unwrap()
+            .reply()
+            .unwrap()
+            .mode;
+        self.conn
+            .randr_add_output_mode(output, mode)
+            .unwrap()
+            .check()
+            .unwrap();
+        self.conn
+            .randr_set_crtc_config(
+                crtc,
+                x11rb::CURRENT_TIME,
+                resources.config_timestamp,
+                0,
+                0,
+                mode,
+                Rotation::ROTATE0,
+                &[output],
+            )
+            .unwrap()
+            .reply()
+            .unwrap();
     }
 
     /// The viewable top-level window whose `_NET_WM_NAME` is `title`, waiting up to `timeout`.

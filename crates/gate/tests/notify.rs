@@ -3,24 +3,27 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+// Shared with the Gate's other tests: how a program is written so that it can be run at once.
+#[path = "common/executable.rs"]
+mod executable;
+
+use executable::write_executable;
 use sereno_gate::{Notification, Notifier, NotifySend, escape_markup};
 
 /// A stand-in for `notify-send` that writes one argument per line, then the environment.
 fn fake_notify_send(dir: &Path) -> std::path::PathBuf {
     let program = dir.join("notify-send");
-    fs::write(
+    write_executable(
         &program,
-        format!(
+        &format!(
             "#!/bin/sh\n{{ for a in \"$@\"; do printf 'ARG:%s\\n' \"$a\"; done; env; }} > '{}.tmp'\nmv '{0}.tmp' '{0}'\n",
             dir.join("argv").display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        0o700,
+    );
     program
 }
 

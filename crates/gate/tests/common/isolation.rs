@@ -5,16 +5,23 @@
 
 use std::fs;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
-use sereno_gate::SocketKind;
+use sereno_gate::{CommandPolicy, DisplayEnv, GateConfig, SocketKind};
 
 use super::differential::{Row, Verdict, record, skip_not_run};
-use super::{
-    Launcher, RunningGate, TestHome, sockets_below, text, user_namespaces_available, wait_for,
-};
+use super::{Launcher, RunningGate, TestHome, text, user_namespaces_available, wait_for};
+
+/// The Gate with a Socket enabled, in real namespaces, under the policy that holds the
+/// restricted table of the extra and browser Sockets. A plain pass-through would hand
+/// `GETINFO restricted` to the agent, which answers `False` on a connection of its own that is
+/// not restricted.
+fn start_in_namespaces(config: GateConfig) -> RunningGate {
+    let policy = Arc::new(CommandPolicy::new(DisplayEnv::none()));
+    RunningGate::start_with(config, Launcher::Namespace, policy).unwrap()
+}
 
 /// What a skip says: the claim is not verified on this host.
 fn refused(what: &str) -> String {
@@ -57,6 +64,7 @@ pub fn the_program_offers_the_socket_only_with_its_flag(program: &str, socket: S
     for flagged in [false, true] {
         let home = TestHome::empty();
         let path = home.socket_path(socket);
+        let public = home.public_socket();
         let mut command = Command::new(program);
         command
             .args(["--pinentry-program", "/bin/true"])
@@ -75,7 +83,7 @@ pub fn the_program_offers_the_socket_only_with_its_flag(program: &str, socket: S
         }
         let mut child = command.spawn().unwrap();
         let up = wait_for(Duration::from_secs(20), || {
-            UnixStream::connect(home.public_socket()).is_ok()
+            UnixStream::connect(&public).is_ok()
         });
         let offered = path.exists();
         let reachable = UnixStream::connect(&path).is_ok();
@@ -120,7 +128,7 @@ pub fn the_agent_gets_no_socket_of_its_own(socket: SocketKind) {
         SocketKind::Ssh => config.ssh_socket = true,
         SocketKind::OpenPgp => panic!("the OpenPGP socket is checked on its own"),
     }
-    let gate = RunningGate::start(config, Launcher::Namespace).unwrap();
+    let gate = start_in_namespaces(config);
     if socket == SocketKind::Ssh {
         let path = gate.socket(socket).unwrap();
         let mut stream = UnixStream::connect(path).unwrap();
@@ -133,18 +141,16 @@ pub fn the_agent_gets_no_socket_of_its_own(socket: SocketKind) {
         assert!(client.line().unwrap().starts_with("OK "));
         assert_eq!(client.command("GETINFO restricted"), ["OK"]);
     }
-    let name = format!("home/S.gpg-agent.{}", socket.as_str());
-    assert_eq!(
-        sockets_below(home.dir.path()),
-        [
-            PathBuf::from("home/S.gpg-agent"),
-            PathBuf::from(name),
-            gate.runtime_dir
-                .strip_prefix(home.dir.path())
-                .unwrap()
-                .join("control"),
-        ]
-    );
+    let mut expected = [
+        home.label(&home.public_socket()),
+        home.label(gate.socket(socket).unwrap()),
+        gate.runtime_dir
+            .strip_prefix(home.dir.path())
+            .unwrap()
+            .join("control"),
+    ];
+    expected.sort();
+    assert_eq!(home.host_sockets(), expected);
     gate.stop();
     verified(
         socket,
@@ -171,16 +177,15 @@ pub fn the_openpgp_socket_hides_the_agent_socket_and_relays() {
     assert_eq!(fs::read_dir(&private).unwrap().count(), 0);
     // ...and the only sockets in the whole tree are the public one and the Gate's control
     // socket.
-    assert_eq!(
-        sockets_below(home.dir.path()),
-        [
-            PathBuf::from("home/S.gpg-agent"),
-            gate.runtime_dir
-                .strip_prefix(home.dir.path())
-                .unwrap()
-                .join("control"),
-        ]
-    );
+    let mut expected = [
+        home.label(&home.public_socket()),
+        gate.runtime_dir
+            .strip_prefix(home.dir.path())
+            .unwrap()
+            .join("control"),
+    ];
+    expected.sort();
+    assert_eq!(home.host_sockets(), expected);
     // The agent's own idea of its socket path does not exist outside its namespace.
     let reply = client.command("GETINFO socket_name");
     let name = reply[0].strip_prefix("D ").unwrap();

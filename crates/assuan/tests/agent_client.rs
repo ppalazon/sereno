@@ -8,6 +8,9 @@
     clippy::panic
 )]
 
+#[path = "../../gate/tests/common/clients.rs"]
+mod clients;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -15,6 +18,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 
+use clients::Bounded;
 use sereno_assuan::{
     AgentClient, Code, Error, ErrorCode, Line, LineReader, LineWriter, Outcome, Source,
 };
@@ -305,11 +309,12 @@ impl Drop for RealAgent {
         let _ = self.child.kill();
         let _ = self.child.wait();
         // `gpg --quick-gen-key` leaves a daemon agent behind in the home.
-        let _ = Command::new("gpgconf")
+        let _ = clients::command("gpgconf")
             .args(["--homedir"])
             .arg(&self.dir)
             .args(["--kill", "gpg-agent"])
-            .status();
+            .bounded_status();
+        clients::discard_socket_dir(&self.dir);
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -326,7 +331,7 @@ fn start_real_agent(with_key: bool) -> Option<(RealAgent, Option<String>)> {
     }
     let mut keygrip = None;
     if with_key {
-        let status = Command::new("gpg")
+        let status = clients::command("gpg")
             .arg("--homedir")
             .arg(&dir)
             .args([
@@ -341,10 +346,10 @@ fn start_real_agent(with_key: bool) -> Option<(RealAgent, Option<String>)> {
             ])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status()
+            .bounded_status()
             .expect("run gpg");
         assert!(status.success(), "gpg could not create a test key");
-        let listing = Command::new("gpg")
+        let listing = clients::command("gpg")
             .arg("--homedir")
             .arg(&dir)
             .args([
@@ -353,7 +358,7 @@ fn start_real_agent(with_key: bool) -> Option<(RealAgent, Option<String>)> {
                 "--list-secret-keys",
                 "--with-colons",
             ])
-            .output()
+            .bounded_output()
             .expect("list keys");
         keygrip = String::from_utf8_lossy(&listing.stdout)
             .lines()
@@ -363,7 +368,7 @@ fn start_real_agent(with_key: bool) -> Option<(RealAgent, Option<String>)> {
             });
         assert!(keygrip.is_some(), "no keygrip found");
     }
-    let mut child = Command::new("gpg-agent")
+    let mut child = clients::command("gpg-agent")
         .arg("--homedir")
         .arg(&dir)
         .arg("--server")

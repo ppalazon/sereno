@@ -15,10 +15,10 @@
 mod common;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use common::executable::write_executable;
 use common::{TempDir, process_alive, wait_for};
 use sereno_gate::{
     DisplayEnv, GatedOperation, HelperPrompter, Keygrip, PinPromptError, PinPrompter, PinRequest,
@@ -29,8 +29,7 @@ const GRIP: &str = "D1B10964EEF440C171B08245F67E9240C4DDD145";
 
 fn helper(dir: &Path, body: &str) -> PathBuf {
     let path = dir.join("helper.sh");
-    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    write_executable(&path, &format!("#!/bin/sh\n{body}\n"), 0o700);
     path
 }
 

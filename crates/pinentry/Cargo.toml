@@ -37,6 +37,8 @@ sereno-dialog = { path = "../dialog" }
 sereno-secmem = { path = "../secmem" }
 
 [dev-dependencies]
+# Starts the real programs the tests run in a session of their own, with no terminal.
+libc = "0.2"
 # Enable the features above and the test helpers for `cargo test` only.
 sereno-pinentry = { path = ".", features = ["scripted-provider"] }
 sereno-dialog = { path = "../dialog", features = ["test-support"] }

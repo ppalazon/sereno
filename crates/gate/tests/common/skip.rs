@@ -16,6 +16,14 @@ pub(crate) fn skipped(test: &str, why: &str) {
     skipped_unless(security_tests_required(), test, why);
 }
 
+/// A test that has nothing to observe on this host, which is not a prerequisite that is missing:
+/// the refusal of a Gate to start without user namespaces cannot happen where they exist. Written
+/// like a skip, as `NOT APPLICABLE:`, and never a failure: `SERENO_REQUIRE_SECURITY_TESTS=1`
+/// asks that what can run runs, not that every host has every condition.
+pub(crate) fn not_applicable(test: &str, why: &str) {
+    let _ = writeln!(std::io::stderr(), "\nNOT APPLICABLE: {test}: {why}");
+}
+
 /// [`skipped`] with the requirement given, so it can be tried without the environment.
 pub(crate) fn skipped_unless(required: bool, test: &str, why: &str) {
     let _ = writeln!(std::io::stderr(), "\nSKIPPED: {test}: {why}");

@@ -1,4 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+mod common;
+
 use sereno_gate::verification_phrase::{from_command, from_reader};
 use std::time::Duration;
 #[test]
@@ -39,8 +41,11 @@ fn cli_rejects_conflicting_invalid_options_and_consumes_an_inherited_fd() {
             "{first}"
         );
     }
+    // A home of its own: the Gate asks `gpgconf` for the socket directory of this home, and
+    // `gpgconf` makes it.
+    let home = common::TestHome::empty();
     let mut child = Command::new("/bin/sh").args(["-c", "exec 3<&0; exec \"$0\" --verification-phrase-fd 3 --pinentry-program /nonexistent --pin-prompt-program /nonexistent", bin])
-        .env_clear().env("GNUPGHOME", "/nonexistent/sereno-phrase-test-home")
+        .env_clear().env("GNUPGHOME", &home.home)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     child
         .stdin

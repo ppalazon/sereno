@@ -409,7 +409,12 @@ fn the_dialog_opens_on_the_monitor_of_the_pointer_not_across_the_seam() {
     x.conn
         .warp_pointer(x11rb::NONE, x.root, 0, 0, 0, 0, 2400, 500)
         .unwrap();
-    x.conn.flush().unwrap();
+    let pointer = x.conn.query_pointer(x.root).unwrap().reply().unwrap();
+    assert_eq!(
+        (pointer.root_x, pointer.root_y),
+        (2400, 500),
+        "the pointer did not reach the right monitor"
+    );
 
     let dialog = open(&xvfb, passphrase_form(), config(&xvfb));
     let geometry = x.conn.get_geometry(dialog.window).unwrap().reply().unwrap();

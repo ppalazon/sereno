@@ -22,12 +22,12 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -35,6 +35,17 @@ use std::time::{Duration, Instant};
 #[path = "../../gate/tests/common/skip.rs"]
 mod skip;
 
+// The real programs the tests run: no terminal, no waiting for a person. Shared with the
+// Gate's tests.
+#[path = "../../gate/tests/common/clients.rs"]
+mod clients;
+
+// How a program is written so that it can be run at once, shared with the Gate's tests.
+#[path = "../../gate/tests/common/executable.rs"]
+mod executable;
+
+use clients::{Bounded, BoundedChild};
+use executable::write_executable;
 use sereno_dialog::testing::Xvfb;
 use sereno_gate::{
     AccessConfig, AccessControl, Audit, CommandPolicy, DisplayEnv, Error, Gate, GateConfig,
@@ -170,19 +181,19 @@ struct Env {
 }
 
 fn gpg_home(home: &Path, passphrase: &str, args: &[&str]) -> std::process::Output {
-    Command::new("gpg")
+    clients::command("gpg")
         .arg("--homedir")
         .arg(home)
         .args(["--batch", "--pinentry-mode", "loopback"])
         .args(["--passphrase", passphrase])
         .args(args)
         .stdin(Stdio::null())
-        .output()
+        .bounded_output()
         .unwrap()
 }
 
 fn keys_of(home: &Path) -> Vec<Key> {
-    let out = Command::new("gpg")
+    let out = clients::command("gpg")
         .arg("--homedir")
         .arg(home)
         .args([
@@ -192,7 +203,7 @@ fn keys_of(home: &Path) -> Vec<Key> {
             "--list-secret-keys",
         ])
         .stdin(Stdio::null())
-        .output()
+        .bounded_output()
         .unwrap();
     let mut keys: Vec<Key> = Vec::new();
     let mut expecting = "";
@@ -237,13 +248,14 @@ fn prepare_keys(home: &Path, passphrase: &str) -> Vec<Key> {
     }
     let keys = keys_of(home);
     // The agent gpg started for key generation must not own the socket path.
-    let out = Command::new("gpgconf")
+    let out = clients::command("gpgconf")
         .env("GNUPGHOME", home)
         .args(["--kill", "gpg-agent"])
-        .output()
+        .bounded_output()
         .unwrap();
     assert!(out.status.success());
-    wait_for(|| !home.join("S.gpg-agent").exists());
+    let socket = clients::gpgconf_dir(home, "agent-socket");
+    wait_for(|| !socket.exists());
     keys
 }
 
@@ -343,9 +355,9 @@ impl Env {
         }
         // The agent starts the pinentry with its own environment: a wrapper hands it the script.
         let wrapper = dir.path().join("pinentry-wrapper");
-        fs::write(
+        write_executable(
             &wrapper,
-            format!(
+            &format!(
                 "#!/bin/sh\n[ -f '{delay}' ] && sleep \"$(cat '{delay}')\"\n[ -f '{plain}' ] && unset SERENO_GATE_CONTROL\nexport SERENO_PINENTRY_TEST_SCRIPT='{}'\n[ -f '{real_dialog}' ] && unset SERENO_PINENTRY_TEST_SCRIPT\nexport SERENO_PINENTRY_TEST_LOG='{}'\nexec '{PINENTRY}' \"$@\"\n",
                 pinentry_script.display(),
                 log.display(),
@@ -353,20 +365,18 @@ impl Env {
                 plain = dir.path().join("pinentry-plain").display(),
                 real_dialog = dir.path().join("real-dialog").display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+            0o700,
+        );
 
         let helper_wrapper = dir.path().join("helper-wrapper");
-        fs::write(
+        write_executable(
             &helper_wrapper,
-            format!(
+            &format!(
                 "#!/bin/sh\n[ -f '{}' ] && unset SERENO_PIN_PROMPT_TEST_SCRIPT\nexec '{PIN_PROMPT}' \"$@\"\n",
                 dir.path().join("real-helper").display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&helper_wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+            0o700,
+        );
 
         let xvfb = Xvfb::start();
         let display = DisplayEnv::x11(xvfb.display(), None);
@@ -568,11 +578,7 @@ impl Env {
                 c
             }
             Via::Hostile => {
-                let path = self.dir.path().join("evil\n\u{202e}name");
-                if !path.exists() {
-                    fs::hard_link(&exe, &path).unwrap();
-                }
-                let mut c = Command::new(path);
+                let mut c = Command::new(hostile_copy());
                 c.args(helper_args).env(
                     "SERENO_TEST_DESCRIPTION",
                     "untrusted%0ARequester:+root%E2%80%AE",
@@ -641,6 +647,7 @@ impl Drop for Env {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+        clients::discard_socket_dir(&self.home);
     }
 }
 
@@ -658,6 +665,22 @@ fn gpg_copy() -> PathBuf {
         path
     })
     .clone()
+}
+
+/// The test binary under a name with a newline and a bidirectional control character, made once
+/// for the whole test process. A hard link like [`gpg_copy`], so it lies beside the binary: the
+/// temporary directory is often another file system (`tmpfs`), where a link fails.
+fn hostile_copy() -> PathBuf {
+    static COPY: LazyLock<PathBuf> = LazyLock::new(|| {
+        let dir =
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("hostile-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("evil\n\u{202e}name");
+        let _ = fs::remove_file(&path);
+        fs::hard_link(std::env::current_exe().unwrap(), &path).unwrap();
+        path
+    });
+    COPY.clone()
 }
 
 fn append(path: &Path, lines: &[&str]) {
@@ -732,14 +755,14 @@ fn ssh_blobs(path: &Path) -> Vec<Vec<u8>> {
 /// with its name, never with an empty fingerprint.
 fn ssh_fingerprint(blob: &[u8]) -> String {
     fn through(program: &str, args: &[&str], input: &[u8]) -> Vec<u8> {
-        let mut child = Command::new(program)
+        let mut child = clients::command(program)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap_or_else(|e| panic!("cannot run {program}: {e}"));
         child.stdin.take().unwrap().write_all(input).unwrap();
-        let out = child.wait_with_output().unwrap();
+        let out = child.wait_output_bounded().unwrap();
         assert!(out.status.success(), "{program} failed: {}", out.status);
         out.stdout
     }
@@ -2037,10 +2060,10 @@ struct TestSshd {
 impl TestSshd {
     fn start(sshd: &Path, dir: &Path, authorized_keys: &[u8]) -> Self {
         let host_key = dir.join("host_key");
-        let out = Command::new("ssh-keygen")
+        let out = clients::command("ssh-keygen")
             .args(["-q", "-t", "ed25519", "-N", "", "-f"])
             .arg(&host_key)
-            .output()
+            .bounded_output()
             .unwrap();
         assert!(
             out.status.success(),
@@ -2071,7 +2094,7 @@ impl TestSshd {
                 ),
             )
             .unwrap();
-            let mut child = Command::new(sshd)
+            let mut child = clients::command(sshd)
                 .args(["-D", "-e", "-f"])
                 .arg(&config)
                 .stdin(Stdio::null())
@@ -2132,11 +2155,11 @@ fn real_ssh_logs_in_through_the_gate_after_the_pin_with_ssh_in_the_chain_and_the
     let gate = env.socket(SocketKind::Ssh).to_path_buf();
 
     // The public key the Gate lists is the one the server lets in.
-    let listed = Command::new("ssh-add")
+    let listed = clients::command("ssh-add")
         .arg("-L")
         .env("SSH_AUTH_SOCK", &gate)
         .stdin(Stdio::null())
-        .output()
+        .bounded_output()
         .unwrap();
     assert!(
         listed.status.success(),
@@ -2148,14 +2171,13 @@ fn real_ssh_logs_in_through_the_gate_after_the_pin_with_ssh_in_the_chain_and_the
     // `ssh` from a shell: the shell is the program that ran it, so the Requester. The shell runs
     // ssh twice; the `true` keeps it from replacing itself with the last command.
     let login = |shell_script: &str| {
-        Command::new("sh")
+        clients::command("sh")
             .args(["-c", shell_script, "sh"])
             .env("SSH_AUTH_SOCK", &gate)
             .env("SSH_PORT", sshd.port.to_string())
             .env_remove("SSH_ASKPASS")
             .stdin(Stdio::null())
-            .stderr(Stdio::inherit())
-            .output()
+            .bounded_output()
             .unwrap()
     };
     let ssh = "ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=no \
@@ -2165,7 +2187,12 @@ fn real_ssh_logs_in_through_the_gate_after_the_pin_with_ssh_in_the_chain_and_the
     // second one, from the same shell, needs no question.
     env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
     let out = login(&format!("{ssh} echo first; {ssh} echo second; true"));
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "first\nsecond\n");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "first\nsecond\n",
+        "{}",
+        stderr_of(&out)
+    );
     let dialogs = env.dialogs("sereno-pinentry");
     assert_eq!(dialogs.len(), 1, "{dialogs:?}");
     assert!(env.dialogs("sereno-pin-prompt").is_empty());
@@ -2173,7 +2200,12 @@ fn real_ssh_logs_in_through_the_gate_after_the_pin_with_ssh_in_the_chain_and_the
     // Another shell is another Requester: it enters the Access PIN, and then logs in.
     env.helper_says(&["secret 1234"]);
     let out = login(&format!("{ssh} echo third; true"));
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "third\n");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "third\n",
+        "{}",
+        stderr_of(&out)
+    );
     let prompts = env.dialogs("sereno-pin-prompt");
     assert_eq!(prompts.len(), 1, "{prompts:?}");
     assert_eq!(env.dialogs("sereno-pinentry").len(), 1);
@@ -2378,7 +2410,7 @@ const SSH_OPTIONS: &str = "-F /dev/null -o BatchMode=yes -o StrictHostKeyCheckin
 /// an interactive shell or a build script would be; the closing `true` keeps it from replacing
 /// itself with the last command.
 fn shell(script: &str, env: &[(&str, &Path)], current_dir: &Path) -> std::process::Output {
-    let mut command = Command::new("sh");
+    let mut command = clients::command("sh");
     command
         .args(["-c", &format!("{script}; true"), "sh"])
         .current_dir(current_dir)
@@ -2389,7 +2421,7 @@ fn shell(script: &str, env: &[(&str, &Path)], current_dir: &Path) -> std::proces
     for (name, value) in env {
         command.env(name, value);
     }
-    command.output().unwrap()
+    command.bounded_output().unwrap()
 }
 
 fn stderr_of(out: &std::process::Output) -> String {
@@ -2422,11 +2454,11 @@ fn real_ssh_add_ssh_git_push_and_git_commit_ask_for_the_pin_per_socket_as_the_pr
 
     // `ssh-add -l` lists the key the agent lists as an ssh key. It is a listing, not a use of the
     // key: no dialog opens, whoever asks.
-    let listing = Command::new("ssh-add")
+    let listing = clients::command("ssh-add")
         .arg("-l")
         .env("SSH_AUTH_SOCK", &gate)
         .stdin(Stdio::null())
-        .output()
+        .bounded_output()
         .unwrap();
     assert!(listing.status.success(), "{}", stderr_of(&listing));
     let blob = ssh_blobs(&gate).remove(0);
@@ -2439,16 +2471,15 @@ fn real_ssh_add_ssh_git_push_and_git_commit_ask_for_the_pin_per_socket_as_the_pr
 
     // The server lets in the public key the Gate lists. `git` finds `ssh` through `GIT_SSH`, a
     // program that becomes the real `ssh`, so `ssh` is a child of `git` as when it is configured.
-    let public = Command::new("ssh-add")
+    let public = clients::command("ssh-add")
         .arg("-L")
         .env("SSH_AUTH_SOCK", &gate)
         .stdin(Stdio::null())
-        .output()
+        .bounded_output()
         .unwrap();
     let sshd = TestSshd::start(&sshd, dir, &public.stdout);
     let wrapper = dir.join("ssh");
-    fs::write(&wrapper, "#!/bin/sh\nexec ssh $SSH_OPTIONS \"$@\"\n").unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    write_executable(&wrapper, "#!/bin/sh\nexec ssh $SSH_OPTIONS \"$@\"\n", 0o700);
     // `git` signs through `gpg`, which `no-autostart` keeps from starting an agent of its own.
     fs::write(env.home.join("gpg.conf"), "no-autostart\n").unwrap();
     let gitconfig = dir.join("gitconfig");
@@ -2460,14 +2491,14 @@ fn real_ssh_add_ssh_git_push_and_git_commit_ask_for_the_pin_per_socket_as_the_pr
     let remote = dir.join("remote.git");
     let repo = dir.join("repo");
     let git = |args: &[&str], current_dir: &Path| {
-        let out = Command::new("git")
+        let out = clients::command("git")
             .args(args)
             .current_dir(current_dir)
             .env("GIT_CONFIG_GLOBAL", &gitconfig)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GNUPGHOME", &env.home)
             .stdin(Stdio::null())
-            .output()
+            .bounded_output()
             .unwrap();
         assert!(out.status.success(), "git {args:?}: {}", stderr_of(&out));
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
@@ -2575,26 +2606,29 @@ fn a_remote_gpg_over_a_forwarded_extra_socket_signs_after_the_pin_is_proven() {
 
     // A login key of its own: the forward is what is tested, not ssh authentication.
     let login_key = dir.join("login_key");
-    let out = Command::new("ssh-keygen")
+    let out = clients::command("ssh-keygen")
         .args(["-q", "-t", "ed25519", "-N", "", "-f"])
         .arg(&login_key)
-        .output()
+        .bounded_output()
         .unwrap();
     assert!(out.status.success(), "{}", stderr_of(&out));
     let sshd = TestSshd::start(&sshd, dir, &fs::read(dir.join("login_key.pub")).unwrap());
 
-    // The remote host's `GnuPG` home: the public key, and as `S.gpg-agent` the socket that
-    // `ssh -R` binds on the server. The secret key never leaves the local machine.
+    // The remote host's `GnuPG` home: the public key, and as its agent socket (where `gpgconf`
+    // says) the socket that `ssh -R` binds on the server. The secret key never leaves the local
+    // machine.
     let remote = dir.join("remote");
     fs::DirBuilder::new().mode(0o700).create(&remote).unwrap();
-    let public = Command::new("gpg")
+    let _remote_sockets = clients::SocketDirGuard::new(&remote);
+    let remote_socket = clients::gpgconf_dir(&remote, "agent-socket");
+    let public = clients::command("gpg")
         .arg("--homedir")
         .arg(&env.home)
         .args(["--batch", "--no-autostart", "--export", "one@example.org"])
-        .output()
+        .bounded_output()
         .unwrap();
     assert!(public.status.success() && !public.stdout.is_empty());
-    let mut import = Command::new("gpg")
+    let mut import = clients::command("gpg")
         .arg("--homedir")
         .arg(&remote)
         .args(["--batch", "--no-autostart", "--import"])
@@ -2626,12 +2660,13 @@ fn a_remote_gpg_over_a_forwarded_extra_socket_signs_after_the_pin_is_proven() {
     let port = sshd.port.to_string();
     let script = format!(
         "ssh $SSH_OPTIONS -i {key} -o IdentitiesOnly=yes -o IdentityAgent=none \
-         -o ExitOnForwardFailure=yes -R {remote}/S.gpg-agent:{extra} -p {port} 127.0.0.1 \
+         -o ExitOnForwardFailure=yes -R {remote_socket}:{extra} -p {port} 127.0.0.1 \
          env GNUPGHOME={remote} GPG_TTY=/dev/null TERM=xterm LANG=en_US.UTF-8 \
          gpg --batch --yes --no-autostart --trust-model always --local-user one@example.org \
          --sign --output {signed} {message}",
         key = login_key.display(),
         remote = remote.display(),
+        remote_socket = remote_socket.display(),
         extra = extra.display(),
         signed = signed.display(),
         message = message.display(),
@@ -2640,7 +2675,7 @@ fn a_remote_gpg_over_a_forwarded_extra_socket_signs_after_the_pin_is_proven() {
     assert!(out.status.success(), "remote gpg: {}", stderr_of(&out));
 
     // The signature is the local key's, and this machine verifies it.
-    let verify = Command::new("gpg")
+    let verify = clients::command("gpg")
         .arg("--homedir")
         .arg(&env.home)
         .args([
@@ -2651,7 +2686,7 @@ fn a_remote_gpg_over_a_forwarded_extra_socket_signs_after_the_pin_is_proven() {
             "--verify",
         ])
         .arg(&signed)
-        .output()
+        .bounded_output()
         .unwrap();
     assert!(verify.status.success(), "{}", stderr_of(&verify));
     assert!(stderr_of(&verify).contains("Good signature"));
