@@ -20,7 +20,9 @@
 //! [`AccessControl`] (Access PIN and Access Sessions). The relay tells the policy what the agent
 //! answered ([`SessionPolicy::completed`]) and which pinentry it started
 //! ([`SessionPolicy::pinentry_launched`]). Who asks comes from the operating system
-//! ([`Requester`]). Every decision is written to the user's journal ([`Audit`], [`Journal`]).
+//! ([`Requester`]); through which endpoint comes from the Socket the client connected to
+//! ([`SocketKind`]), which an Access Session, the dialogs and the journal all distinguish. Every
+//! decision is written to the user's journal ([`Audit`], [`Journal`]).
 
 mod access;
 mod agent;
@@ -61,7 +63,7 @@ pub use policy::AllowAll;
 pub use policy::{Command, Peer, PeerCred, Policy, SessionPolicy, Verdict};
 pub use prompter::HelperPrompter;
 pub use requester::{Executable, ProcFs, ProcessInfo, Requester, RequesterId};
-pub use sereno_control::{Keygrip, PinVerdict};
+pub use sereno_control::{Keygrip, PinVerdict, SocketKind};
 #[doc(hidden)]
 #[cfg(any(test, feature = "unisolated-agent"))]
 pub use sessions::ManualClock;

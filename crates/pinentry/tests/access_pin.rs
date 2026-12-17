@@ -675,6 +675,7 @@ fn the_first_dialog_takes_the_passphrase_and_the_pin_once_and_the_trigger_needs_
         "Requester",
         "User ID: Key One <one@example.org>",
         "Fingerprint: ",
+        "Socket: OpenPGP socket (a program on this machine)",
         "Operation: sign",
         "Not cached; passphrase required",
     ] {
@@ -927,6 +928,10 @@ fn decrypting_is_gated_like_signing() {
     let prompts = env.dialogs("sereno-pin-prompt");
     assert_eq!(prompts.len(), 1);
     assert!(prompts[0].contains("Operation: decrypt"), "{prompts:?}");
+    assert!(
+        prompts[0].contains("Socket: OpenPGP socket (a program on this machine)"),
+        "{prompts:?}"
+    );
 }
 
 #[test]

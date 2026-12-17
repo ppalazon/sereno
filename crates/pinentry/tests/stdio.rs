@@ -392,6 +392,7 @@ impl FakeGate {
                 requester: "git ← bash ← kitty".into(),
                 weak: true,
                 operation: "sign".into(),
+                socket: sereno_control::SocketKind::Ssh,
                 uid: "Alice <alice@example.org>".into(),
                 fingerprint: "ABCDEF0123456789".into(),
                 cache: "42 s left".into(),
@@ -488,6 +489,7 @@ fn the_dialog_has_two_fields_and_the_pin_reaches_the_control_socket() {
         "User ID: Alice",
         "Fingerprint: ABCDEF0123456789",
         "42 s left",
+        "Socket: ssh socket (an ssh client or a forwarded agent)",
         "Operation: sign",
     ] {
         assert!(run.log.contains(text), "missing {text}: {}", run.log);

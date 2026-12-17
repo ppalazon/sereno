@@ -16,7 +16,7 @@
 use std::io::{BufRead, Write};
 use std::time::Duration;
 
-use sereno_control::{Keygrip, PIN_LEN, PinVerdict, parse_dialog_timeout};
+use sereno_control::{Keygrip, PIN_LEN, PinVerdict, SocketKind, parse_dialog_timeout};
 use sereno_dialog::{Answer, Field, Form, InfoKind, PromptError, PromptProvider, Review};
 
 /// What the Gate tells the helper. All of it is shown to the user and none of it decides anything.
@@ -24,6 +24,8 @@ use sereno_dialog::{Answer, Field, Form, InfoKind, PromptError, PromptProvider, 
 pub struct Arguments {
     /// `sign` or `decrypt`.
     pub operation: String,
+    /// The Socket the request came through.
+    pub socket: SocketKind,
     /// The Requester and its parents, as text.
     pub requester: String,
     /// The Requester's identity is weak: its parent chain was broken.
@@ -54,6 +56,7 @@ pub enum Exit {
 /// Reads the command line (without the program name).
 pub fn parse_arguments(args: impl IntoIterator<Item = String>) -> Result<Arguments, String> {
     let mut operation = None;
+    let mut socket = None;
     let mut requester = None;
     let mut keygrip = None;
     let mut timeout = None;
@@ -64,6 +67,12 @@ pub fn parse_arguments(args: impl IntoIterator<Item = String>) -> Result<Argumen
         let mut value = |name: &str| args.next().ok_or(format!("{name} needs a value"));
         match arg.as_str() {
             "--operation" => operation = Some(value("--operation")?),
+            "--socket" => {
+                socket = Some(
+                    SocketKind::parse(&value("--socket")?)
+                        .ok_or("--socket is openpgp, extra, browser or ssh")?,
+                );
+            }
             "--requester" => requester = Some(value("--requester")?),
             "--keygrip" => keygrip = Some(value("--keygrip")?),
             "--timeout" => {
@@ -83,6 +92,7 @@ pub fn parse_arguments(args: impl IntoIterator<Item = String>) -> Result<Argumen
     }
     Ok(Arguments {
         operation,
+        socket: socket.ok_or("--socket is required")?,
         verification_phrase_stdin,
         verification_phrase: None,
         requester: requester.ok_or("--requester is required")?,
@@ -110,7 +120,8 @@ pub fn form(arguments: &Arguments) -> Form {
         .with_info(
             InfoKind::Key,
             format!("{verb} the key with keygrip {}", arguments.keygrip),
-        );
+        )
+        .with_info(InfoKind::Key, crate::socket_line(arguments.socket));
     if arguments.weak {
         form = form.with_info(
             InfoKind::Notice,

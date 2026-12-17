@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use sereno_assuan::ErrorCode;
-use sereno_control::Keygrip;
+use sereno_control::{Keygrip, SocketKind};
 
 use crate::command_policy::GatedOperation;
 
@@ -56,6 +56,8 @@ pub enum AuditEvent {
     Allowed {
         /// Who asked.
         requester: String,
+        /// Through which Socket.
+        socket: SocketKind,
         /// Sign or decrypt.
         operation: GatedOperation,
         /// The key, if the client selected one.
@@ -65,6 +67,8 @@ pub enum AuditEvent {
     Denied {
         /// Who asked.
         requester: String,
+        /// Through which Socket.
+        socket: SocketKind,
         /// Sign or decrypt.
         operation: GatedOperation,
         /// The key, if the client selected one.
@@ -78,6 +82,8 @@ pub enum AuditEvent {
     Blocked {
         /// Who sent it.
         requester: String,
+        /// Through which Socket.
+        socket: SocketKind,
         /// Its name, as the client wrote it. Never its parameters.
         command: String,
         /// For `OPTION`: the option's name. Never its value.
@@ -89,6 +95,8 @@ pub enum AuditEvent {
     Lockout {
         /// Who entered the last wrong PIN.
         requester: String,
+        /// Through which Socket the last wrong PIN was asked for.
+        socket: SocketKind,
         /// The key the request was for.
         keygrip: Keygrip,
     },
@@ -96,6 +104,8 @@ pub enum AuditEvent {
     Paste {
         /// Who the dialog was for, when the Gate still knows.
         requester: Option<String>,
+        /// Through which Socket, when the Gate still knows.
+        socket: Option<SocketKind>,
         /// The key the dialog unlocks.
         keygrip: Keygrip,
     },
@@ -122,6 +132,18 @@ impl AuditEvent {
         }
     }
 
+    /// The Socket the decision is about. A paste is the one event the Gate may no longer know it
+    /// for.
+    fn socket(&self) -> Option<SocketKind> {
+        match self {
+            Self::Allowed { socket, .. }
+            | Self::Denied { socket, .. }
+            | Self::Blocked { socket, .. }
+            | Self::Lockout { socket, .. } => Some(*socket),
+            Self::Paste { socket, .. } => *socket,
+        }
+    }
+
     /// The fields of the journal entry, values made safe.
     fn fields(&self) -> Vec<(&'static str, String)> {
         let mut fields = vec![
@@ -129,6 +151,10 @@ impl AuditEvent {
             ("SYSLOG_IDENTIFIER", IDENTIFIER.to_owned()),
             ("SERENO_EVENT", self.kind().to_owned()),
         ];
+        let on = self.socket().map_or_else(String::new, |socket| {
+            fields.push(("SERENO_SOCKET", socket.as_str().to_owned()));
+            format!(" on the {} socket", socket.as_str())
+        });
         let mut add = |name: &'static str, value: &str| fields.push((name, safe(value)));
         let message;
         match self {
@@ -136,11 +162,12 @@ impl AuditEvent {
                 requester,
                 operation,
                 keygrip,
+                ..
             } => {
                 message = format!(
-                    "allowed {} with key {} for {requester}",
+                    "allowed {} with key {} for {requester}{on}",
                     operation.as_str(),
-                    key_text(keygrip.as_ref())
+                    key_text(keygrip.as_ref()),
                 );
                 add("SERENO_REQUESTER", requester);
                 add("SERENO_OPERATION", operation.as_str());
@@ -152,12 +179,13 @@ impl AuditEvent {
                 keygrip,
                 code,
                 reason,
+                ..
             } => {
                 let why = reason.clone().unwrap_or_else(|| code.description());
                 message = format!(
-                    "denied {} with key {} for {requester}: {why}",
+                    "denied {} with key {} for {requester}{on}: {why}",
                     operation.as_str(),
-                    key_text(keygrip.as_ref())
+                    key_text(keygrip.as_ref()),
                 );
                 add("SERENO_REQUESTER", requester);
                 add("SERENO_OPERATION", operation.as_str());
@@ -170,6 +198,7 @@ impl AuditEvent {
                 command,
                 option,
                 action,
+                ..
             } => {
                 let target = option
                     .as_ref()
@@ -178,7 +207,7 @@ impl AuditEvent {
                     Blocked::Refused(_) => "refused",
                     Blocked::Dropped => "dropped",
                 };
-                message = format!("blocked {target} from {requester}: {result}");
+                message = format!("blocked {target} from {requester}{on}: {result}");
                 add("SERENO_REQUESTER", requester);
                 add("SERENO_COMMAND", command);
                 if let Some(option) = option {
@@ -189,19 +218,23 @@ impl AuditEvent {
                     add("SERENO_ERROR_CODE", &code.raw().to_string());
                 }
             }
-            Self::Lockout { requester, keygrip } => {
+            Self::Lockout {
+                requester, keygrip, ..
+            } => {
                 message = format!(
-                    "lockout after three wrong Access PINs for key {keygrip}, the last by {requester}"
+                    "lockout after three wrong Access PINs for key {keygrip}, the last by {requester}{on}"
                 );
                 add("SERENO_REQUESTER", requester);
                 add("SERENO_KEYGRIP", keygrip.as_str());
             }
-            Self::Paste { requester, keygrip } => {
+            Self::Paste {
+                requester, keygrip, ..
+            } => {
                 message = format!(
-                    "text pasted into the passphrase dialog for key {keygrip}{}",
+                    "text pasted into the passphrase dialog for key {keygrip}{}{on}",
                     requester
                         .as_ref()
-                        .map_or_else(String::new, |who| format!(" requested by {who}"))
+                        .map_or_else(String::new, |who| format!(" requested by {who}")),
                 );
                 if let Some(requester) = requester {
                     add("SERENO_REQUESTER", requester);

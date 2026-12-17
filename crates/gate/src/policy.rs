@@ -6,6 +6,7 @@
 use std::os::unix::net::UnixStream;
 
 use sereno_assuan::{ErrorCode, Outcome};
+use sereno_control::SocketKind;
 
 use crate::agent::AgentLink;
 use crate::requester::Requester;
@@ -50,6 +51,8 @@ pub struct Peer {
     pub cred: PeerCred,
     /// The program on whose behalf it connects.
     pub requester: Requester,
+    /// The Socket it connected to.
+    pub socket: SocketKind,
 }
 
 /// Creates the per-connection state of the policy.

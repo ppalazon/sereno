@@ -94,7 +94,8 @@ fn real_passphrase_dialog_renders_the_phrase_received_from_private_control() {
         assert_eq!(pin.pin.as_bytes(), b"1234");
         sereno_control::write_reply(&mut stream, sereno_control::Reply::Accepted).unwrap();
     });
-    let xvfb = sereno_dialog::testing::Xvfb::start();
+    // Taller than the default: with the Socket line this form is 818 pixels high.
+    let xvfb = sereno_dialog::testing::Xvfb::start_sized(1024, 1024);
     let mut child = Command::new(env!("CARGO_BIN_EXE_sereno-pinentry"))
         .env_clear()
         .env("DISPLAY", xvfb.display())
@@ -174,6 +175,8 @@ fn real_helper_renders_private_phrase_without_argv_or_environment_leakage() {
     let args = [
         "--operation",
         "sign",
+        "--socket",
+        "openpgp",
         "--requester",
         "git",
         "--keygrip",

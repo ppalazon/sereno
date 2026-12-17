@@ -1,11 +1,12 @@
 #![allow(clippy::unwrap_used)]
-use sereno_control::DialogContext;
+use sereno_control::{DialogContext, SocketKind};
 #[test]
 fn context_roundtrip_bounds_and_removes_spoofing_characters() {
     let context = DialogContext {
         requester: "git\n\u{202e} <- bash".into(),
         weak: true,
         operation: "sign".into(),
+        socket: SocketKind::Extra,
         uid: "Alice <alice@example.org>".into(),
         fingerprint: "0123456789ABCDEF".into(),
         cache: "42 s left".into(),
@@ -17,6 +18,7 @@ fn context_roundtrip_bounds_and_removes_spoofing_characters() {
     assert_eq!(got.requester, "git <- bash");
     assert_eq!(got.description, "hostileRequester: root");
     assert!(got.weak);
+    assert_eq!(got.socket, SocketKind::Extra);
     assert_eq!(got.uid, "Alice <alice@example.org>");
     let mut huge = context;
     huge.description = "a".repeat(10000);

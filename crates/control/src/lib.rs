@@ -183,12 +183,60 @@ pub const CONTEXT_REQUEST: u8 = 2;
 /// this byte and the keygrip, nothing else: the text never leaves the dialog.
 pub const PASTE_NOTICE: u8 = 3;
 
+/// The endpoint through which a client reached the Gate. Every connection carries one from accept
+/// to the audit journal: an Access Session, the dialogs and the journal all distinguish them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SocketKind {
+    /// The `OpenPGP` socket: a program on this machine speaking to the agent.
+    #[default]
+    OpenPgp,
+    /// The extra socket, offered for a remote site.
+    Extra,
+    /// The browser socket, offered for a web page.
+    Browser,
+    /// The ssh socket, offered for an ssh client or a forwarded agent.
+    Ssh,
+}
+
+impl SocketKind {
+    /// The short name used in the journal, on the helper's command line and on the wire.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenPgp => "openpgp",
+            Self::Extra => "extra",
+            Self::Browser => "browser",
+            Self::Ssh => "ssh",
+        }
+    }
+
+    /// The inverse of [`as_str`](Self::as_str).
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::OpenPgp, Self::Extra, Self::Browser, Self::Ssh]
+            .into_iter()
+            .find(|kind| kind.as_str() == text)
+    }
+
+    /// The Socket in the words a dialog uses: where the request comes from.
+    #[must_use]
+    pub const fn describe(self) -> &'static str {
+        match self {
+            Self::OpenPgp => "OpenPGP socket (a program on this machine)",
+            Self::Extra => "extra socket (a remote site)",
+            Self::Browser => "browser socket (a web page)",
+            Self::Ssh => "ssh socket (an ssh client or a forwarded agent)",
+        }
+    }
+}
+
 /// Nonsecret information resolved by the Gate for one in-flight request.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DialogContext {
     pub requester: String,
     pub weak: bool,
     pub operation: String,
+    pub socket: SocketKind,
     pub uid: String,
     pub fingerprint: String,
     pub cache: String,
@@ -214,6 +262,7 @@ impl DialogContext {
         for field in [
             &self.requester,
             &self.operation,
+            self.socket.as_str(),
             &self.uid,
             &self.fingerprint,
             &self.cache,
@@ -236,8 +285,8 @@ impl DialogContext {
         if flag[0] > 1 {
             return Err(invalid());
         }
-        let mut fields = Vec::with_capacity(6);
-        for _ in 0..6 {
+        let mut fields = Vec::with_capacity(7);
+        for _ in 0..7 {
             let mut size = [0; 2];
             input.read_exact(&mut size)?;
             let len = usize::from(u16::from_be_bytes(size));
@@ -251,10 +300,14 @@ impl DialogContext {
             ));
         }
         let mut fields = fields.into_iter();
+        let requester = fields.next().unwrap_or_default();
+        let operation = fields.next().unwrap_or_default();
+        let socket = SocketKind::parse(&fields.next().unwrap_or_default()).ok_or_else(invalid)?;
         Ok(Self {
             weak: flag[0] == 1,
-            requester: fields.next().unwrap_or_default(),
-            operation: fields.next().unwrap_or_default(),
+            requester,
+            operation,
+            socket,
             uid: fields.next().unwrap_or_default(),
             fingerprint: fields.next().unwrap_or_default(),
             cache: fields.next().unwrap_or_default(),

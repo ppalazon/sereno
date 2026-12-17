@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use rustix::event::{PollFd, PollFlags};
 use sereno_assuan::AgentClient;
+use sereno_control::SocketKind;
 
 use crate::agent::{Agent, AgentLauncher, LaunchSpec};
 use crate::config::{GateConfig, RuntimeDir};
@@ -198,7 +199,7 @@ impl Gate {
                 let id = live.add(handle);
                 let live = &live;
                 scope.spawn(move || {
-                    self.session(peer);
+                    self.session(SocketKind::OpenPgp, peer);
                     live.remove(id);
                 });
             };
@@ -212,7 +213,7 @@ impl Gate {
         result
     }
 
-    fn session(&self, peer: UnixStream) {
+    fn session(&self, socket: SocketKind, peer: UnixStream) {
         // Who connected comes from the kernel. Without it nothing can be authorized.
         let Some(cred) = peer_cred(&peer) else {
             return;
@@ -221,7 +222,11 @@ impl Gate {
             return;
         };
         let requester = ProcFs::default().resolve(cred.pid);
-        let mut policy = self.policy.open_session(&Peer { cred, requester });
+        let mut policy = self.policy.open_session(&Peer {
+            cred,
+            requester,
+            socket,
+        });
         // A failed session only ends that connection; the peer sees it close.
         let _ = relay::run(agent, peer, policy.as_mut());
     }

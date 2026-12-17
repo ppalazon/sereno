@@ -8,9 +8,9 @@
 //!    **pending**: it can unlock nothing.
 //! 2. The agent answers `OK`. Only then the PIN becomes **active**: a *PIN record* holding the PIN
 //!    in locked memory, the keys it covers and the unlock time. The Requester that triggered the
-//!    prompt gets an **Access Session** on that record.
-//! 3. While the record lives, another Requester must enter the PIN before its `PKSIGN` or
-//!    `PKDECRYPT` reaches the agent. A helper process shows the prompt and sends each typed PIN
+//!    prompt gets an **Access Session** on that record, for the Socket it connected to.
+//! 3. While the record lives, another Requester, or the same one through another Socket, must
+//!    enter the PIN before its `PKSIGN` or `PKDECRYPT` reaches the agent. A helper process shows the prompt and sends each typed PIN
 //!    over a pipe; the comparison happens here, and the helper gets only a verdict back: accepted,
 //!    wrong with the attempts left (the same window stays open for another try), or locked out.
 //! 4. If the agent answers `ERR` (wrong passphrase, cancel), the pending PIN is discarded.
@@ -63,7 +63,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use sereno_assuan::{Code, ErrorCode, Outcome, Source};
-use sereno_control::{FrameError, Keygrip, PinVerdict, Reply};
+use sereno_control::{FrameError, Keygrip, PinVerdict, Reply, SocketKind};
 use sereno_secmem::SecretBuf;
 
 use crate::agent::AgentLink;
@@ -130,6 +130,8 @@ pub struct PinRequest<'a> {
     pub requester: &'a Requester,
     /// What for.
     pub operation: GatedOperation,
+    /// Through which Socket the request came.
+    pub socket: SocketKind,
     /// Which key.
     pub keygrip: &'a Keygrip,
     /// Nonsecret context, shared with the passphrase dialog.
@@ -193,8 +195,8 @@ struct State {
     /// The pinentries the agent started for requests in flight, by pid.
     launched: HashMap<u32, Keygrip>,
     contexts: HashMap<u32, sereno_control::DialogContext>,
-    /// Who each of those requests is for, as the audit log names them.
-    requesters: HashMap<u32, String>,
+    /// Who each of those requests is for and through which Socket, as the audit log names them.
+    requesters: HashMap<u32, (String, SocketKind)>,
     /// Keys with no record that a request is unlocking now.
     inflight: HashSet<Keygrip>,
     sessions: SessionStore,
@@ -407,6 +409,7 @@ impl AccessControl {
             requester: request.requester.describe(),
             weak: request.requester.is_weak(),
             operation: request.operation.as_str().into(),
+            socket: request.socket,
             uid: "Unavailable (not supplied by the Gate keyring)".into(),
             fingerprint: "Unavailable".into(),
             cache: self.cache_time_left(keygrip).map_or_else(
@@ -500,7 +503,7 @@ impl AccessControl {
 
         let requester = request.requester.id();
         if let Some(record) = own.or_else(|| state.latest())
-            && !state.sessions.touch(requester, record, now)
+            && !state.sessions.touch(requester, request.socket, record, now)
         {
             drop(state);
             return match self.demand_pin(request, keygrip, record) {
@@ -567,6 +570,7 @@ impl AccessControl {
         // The journal first: the notification is best effort and may be slow or lost.
         self.audit.record(&AuditEvent::Lockout {
             requester: request.requester.to_string(),
+            socket: request.socket,
             keygrip: keygrip.clone(),
         });
         self.notifier.notify(&Notification {
@@ -606,7 +610,7 @@ impl AccessControl {
         };
         if held.pin.ct_eq(entered) {
             held.wrong_pins = 0;
-            state.sessions.grant(requester, record, now);
+            state.sessions.grant(requester, request.socket, record, now);
             *settled = Some(Settled::Granted);
             return PinVerdict::Accepted;
         }
@@ -623,6 +627,7 @@ impl AccessControl {
         // the prompt open has no request refusal to carry it.
         self.audit.record(&AuditEvent::Denied {
             requester: request.requester.to_string(),
+            socket: request.socket,
             operation: request.operation,
             keygrip: Some(keygrip.clone()),
             code: WRONG_PIN,
@@ -646,7 +651,7 @@ impl AccessControl {
                 return Demand::Retry;
             }
             // Another request of the same Requester answered while this one waited.
-            if state.sessions.touch(requester, record, now) {
+            if state.sessions.touch(requester, request.socket, record, now) {
                 return Demand::Granted;
             }
         }
@@ -657,6 +662,7 @@ impl AccessControl {
             &PinRequest {
                 requester: &request.requester,
                 operation: request.operation,
+                socket: request.socket,
                 keygrip,
                 context: Some(&context),
             },
@@ -727,7 +733,9 @@ impl AccessControl {
             wrong_pins: 0,
         });
         // The program that triggered the prompt needs no second one.
-        state.sessions.grant(request.requester.id(), id, now);
+        state
+            .sessions
+            .grant(request.requester.id(), request.socket, id, now);
     }
 }
 
@@ -763,7 +771,9 @@ impl GateDecision for AccessControl {
             let mut state = lock(&self.state);
             state.launched.insert(pid, keygrip.clone());
             state.contexts.insert(pid, context);
-            state.requesters.insert(pid, request.requester.to_string());
+            state
+                .requesters
+                .insert(pid, (request.requester.to_string(), request.socket));
         }
     }
 
@@ -861,15 +871,17 @@ impl AccessControl {
             Err(FrameError::Malformed | FrameError::Io(_)) => return Reply::Invalid,
             Err(FrameError::NoMemory) => return Reply::Failed,
         }
-        let requester = {
+        let who = {
             let state = lock(&self.state);
             if state.launched.get(&pid) != Some(expected) {
                 return Reply::Rejected;
             }
             state.requesters.get(&pid).cloned()
         };
+        let (requester, socket) = who.unzip();
         self.audit.record(&AuditEvent::Paste {
             requester,
+            socket,
             keygrip: expected.clone(),
         });
         Reply::Accepted

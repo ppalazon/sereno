@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use common::TempDir;
 use sereno_assuan::{Code, ErrorCode, Source};
-use sereno_control::Keygrip;
+use sereno_control::{Keygrip, SocketKind};
 use sereno_gate::{Audit, AuditEvent, Blocked, GatedOperation, Journal};
 
 const GRIP: &str = "D1B10964EEF440C171B08245F67E9240C4DDD145";
@@ -77,6 +77,7 @@ fn every_decision_becomes_an_entry_of_its_own_kind() {
         (
             AuditEvent::Allowed {
                 requester: requester.clone(),
+                socket: SocketKind::Ssh,
                 operation: GatedOperation::Sign,
                 keygrip: Some(grip()),
             },
@@ -86,6 +87,7 @@ fn every_decision_becomes_an_entry_of_its_own_kind() {
         (
             AuditEvent::Denied {
                 requester: requester.clone(),
+                socket: SocketKind::Ssh,
                 operation: GatedOperation::Decrypt,
                 keygrip: Some(grip()),
                 code: forbidden(),
@@ -97,6 +99,7 @@ fn every_decision_becomes_an_entry_of_its_own_kind() {
         (
             AuditEvent::Blocked {
                 requester: requester.clone(),
+                socket: SocketKind::Ssh,
                 command: "GET_PASSPHRASE".to_owned(),
                 option: None,
                 action: Blocked::Refused(forbidden()),
@@ -107,6 +110,7 @@ fn every_decision_becomes_an_entry_of_its_own_kind() {
         (
             AuditEvent::Lockout {
                 requester: requester.clone(),
+                socket: SocketKind::Ssh,
                 keygrip: grip(),
             },
             "lockout",
@@ -115,6 +119,7 @@ fn every_decision_becomes_an_entry_of_its_own_kind() {
         (
             AuditEvent::Paste {
                 requester: Some(requester.clone()),
+                socket: Some(SocketKind::Ssh),
                 keygrip: grip(),
             },
             "paste",
@@ -129,6 +134,8 @@ fn every_decision_becomes_an_entry_of_its_own_kind() {
         assert_eq!(entry["SYSLOG_IDENTIFIER"], "sereno-gate");
         assert!(entry["MESSAGE"].contains(kind), "{kind}: {entry:?}");
         assert_eq!(entry["SERENO_REQUESTER"], requester);
+        assert_eq!(entry["SERENO_SOCKET"], "ssh", "{kind}");
+        assert!(entry["MESSAGE"].contains("ssh socket"), "{kind}: {entry:?}");
     }
     assert!(journald.nothing_more());
 }
@@ -139,6 +146,7 @@ fn an_entry_says_who_what_and_which_key() {
     let journal = journald.journal();
     journal.record(&AuditEvent::Denied {
         requester: "git (pid 7)".to_owned(),
+        socket: SocketKind::Extra,
         operation: GatedOperation::Decrypt,
         keygrip: Some(grip()),
         code: forbidden(),
@@ -146,18 +154,21 @@ fn an_entry_says_who_what_and_which_key() {
     });
     let entry = journald.entry();
     assert_eq!(entry["SERENO_OPERATION"], "decrypt");
+    assert_eq!(entry["SERENO_SOCKET"], "extra");
     assert_eq!(entry["SERENO_KEYGRIP"], GRIP);
     assert_eq!(entry["SERENO_ERROR_CODE"], forbidden().raw().to_string());
     assert_eq!(entry["SERENO_REASON"], "Wrong Access PIN");
 
     journal.record(&AuditEvent::Blocked {
         requester: "git (pid 7)".to_owned(),
+        socket: SocketKind::Extra,
         command: "OPTION".to_owned(),
         option: Some("putenv".to_owned()),
         action: Blocked::Dropped,
     });
     let entry = journald.entry();
     assert_eq!(entry["SERENO_COMMAND"], "OPTION");
+    assert_eq!(entry["SERENO_SOCKET"], "extra");
     assert_eq!(entry["SERENO_OPTION"], "putenv");
     assert_eq!(entry["SERENO_ACTION"], "dropped");
 }
@@ -168,6 +179,7 @@ fn text_chosen_by_a_process_cannot_forge_a_field_or_an_entry() {
     let journal = journald.journal();
     journal.record(&AuditEvent::Blocked {
         requester: "evil\nSP_EVENT=allowed\nPRIORITY=0\u{202e}".to_owned(),
+        socket: SocketKind::Browser,
         command: "X\nMESSAGE=forged".to_owned(),
         option: Some("a".repeat(10_000)),
         action: Blocked::Dropped,
@@ -194,6 +206,7 @@ fn a_journal_that_is_not_there_does_not_stop_the_gate() {
     for _ in 0..3 {
         journal.record(&AuditEvent::Lockout {
             requester: "git (pid 7)".to_owned(),
+            socket: SocketKind::OpenPgp,
             keygrip: grip(),
         });
     }

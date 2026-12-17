@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use common::{TempDir, process_alive, wait_for};
 use sereno_gate::{
     DisplayEnv, GatedOperation, HelperPrompter, Keygrip, PinPromptError, PinPrompter, PinRequest,
-    PinVerdict, ProcFs,
+    PinVerdict, ProcFs, SocketKind,
 };
 
 const GRIP: &str = "D1B10964EEF440C171B08245F67E9240C4DDD145";
@@ -49,6 +49,7 @@ fn ask_with(
             context: None,
             requester: &requester,
             operation: GatedOperation::Decrypt,
+            socket: SocketKind::Browser,
             keygrip: &keygrip,
         },
         &mut |pin| {
@@ -122,7 +123,8 @@ fn the_helper_gets_a_clean_environment_and_only_what_to_show() {
     let args = fs::read_to_string(&args_file).unwrap();
     let args: Vec<&str> = args.lines().collect();
     assert_eq!(&args[..2], ["--operation", "decrypt"]);
-    assert_eq!(args[2], "--requester");
+    assert_eq!(&args[2..4], ["--socket", "browser"]);
+    assert_eq!(args[4], "--requester");
     assert!(!args.contains(&"--weak"));
     assert!(args.windows(2).any(|pair| pair == ["--keygrip", GRIP]));
     assert!(args.windows(2).any(|pair| pair == ["--timeout", "7"]));

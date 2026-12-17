@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::os::unix::net::UnixStream;
 
 use sereno_assuan::{Code, ErrorCode, Outcome, Source};
-use sereno_control::Keygrip;
+use sereno_control::{Keygrip, SocketKind};
 
 use crate::agent::AgentLink;
 use crate::audit::{Audit, AuditEvent, Blocked, NoAudit};
@@ -146,6 +146,8 @@ pub struct GatedRequest {
     pub keygrip: Option<Keygrip>,
     /// The program that asks.
     pub requester: Requester,
+    /// The Socket the request came through.
+    pub socket: SocketKind,
     /// Client text, never trusted as key metadata.
     pub description: String,
 }
@@ -248,6 +250,7 @@ impl Policy for CommandPolicy {
         Box::new(CommandSession {
             policy: self.clone(),
             requester: peer.requester.clone(),
+            socket: peer.socket,
             keygrip: None,
             selecting: None,
             in_flight: None,
@@ -272,6 +275,7 @@ impl Policy for CommandPolicy {
 struct CommandSession {
     policy: CommandPolicy,
     requester: Requester,
+    socket: SocketKind,
     /// The key the agent holds for this connection (`SIGKEY`/`SETKEY` accepted, no `RESET` since).
     keygrip: Option<Keygrip>,
     /// A `SIGKEY` or `SETKEY` the agent has not answered yet.
@@ -304,6 +308,7 @@ impl CommandSession {
         });
         self.policy.audit.record(&AuditEvent::Blocked {
             requester: self.requester.to_string(),
+            socket: self.socket,
             command: command.name.to_owned(),
             option,
             action,
@@ -313,16 +318,19 @@ impl CommandSession {
     /// Records what became of a command that uses a key.
     fn audit_decision(&self, request: &GatedRequest, verdict: Verdict) {
         let requester = request.requester.to_string();
+        let socket = request.socket;
         let operation = request.operation;
         let keygrip = request.keygrip.clone();
         let event = match verdict {
             Verdict::Forward => AuditEvent::Allowed {
                 requester,
+                socket,
                 operation,
                 keygrip,
             },
             Verdict::Deny(code) => AuditEvent::Denied {
                 requester,
+                socket,
                 operation,
                 keygrip,
                 code,
@@ -330,6 +338,7 @@ impl CommandSession {
             },
             Verdict::DenyWith(code, why) => AuditEvent::Denied {
                 requester,
+                socket,
                 operation,
                 keygrip,
                 code,
@@ -337,6 +346,7 @@ impl CommandSession {
             },
             Verdict::Swallow => AuditEvent::Blocked {
                 requester,
+                socket,
                 command: operation.command_name().to_owned(),
                 option: None,
                 action: Blocked::Dropped,
@@ -382,6 +392,7 @@ impl SessionPolicy for CommandSession {
                     operation,
                     keygrip: self.keygrip.clone(),
                     requester: self.requester.clone(),
+                    socket: self.socket,
                     description: self.description.clone(),
                 };
                 let verdict = match self.policy.display.check() {

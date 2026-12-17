@@ -639,6 +639,7 @@ fn every_decision_type_leaves_an_entry_in_the_journal() {
     let allowed = env.journald.of_kind("allowed");
     assert_eq!(allowed.len(), 1, "{:?}", env.trail());
     assert_eq!(allowed[0]["SERENO_OPERATION"], "sign");
+    assert_eq!(allowed[0]["SERENO_SOCKET"], "openpgp");
     assert_eq!(allowed[0]["SERENO_KEYGRIP"], *k1);
     assert!(
         allowed[0]["SERENO_REQUESTER"].contains("(pid "),
@@ -648,6 +649,7 @@ fn every_decision_type_leaves_an_entry_in_the_journal() {
     let pastes = env.journald.of_kind("paste");
     assert_eq!(pastes.len(), 1, "{:?}", env.trail());
     assert_eq!(pastes[0]["SERENO_KEYGRIP"], *k1);
+    assert_eq!(pastes[0]["SERENO_SOCKET"], "openpgp");
     assert_eq!(
         pastes[0]["SERENO_REQUESTER"],
         allowed[0]["SERENO_REQUESTER"]
@@ -660,6 +662,7 @@ fn every_decision_type_leaves_an_entry_in_the_journal() {
     assert_eq!(denied.len(), 1, "{:?}", env.trail());
     assert_eq!(denied[0]["SERENO_REASON"], "Wrong Access PIN");
     assert_eq!(denied[0]["SERENO_OPERATION"], "sign");
+    assert_eq!(denied[0]["SERENO_SOCKET"], "openpgp");
     assert_eq!(denied[0]["SERENO_KEYGRIP"], *k1);
     assert_eq!(env.journald.of_kind("allowed").len(), 2);
 
@@ -696,7 +699,8 @@ fn every_decision_type_leaves_an_entry_in_the_journal() {
     assert!(
         blocked
             .iter()
-            .all(|entry| entry.contains_key("SERENO_REQUESTER"))
+            .all(|entry| entry.contains_key("SERENO_REQUESTER")
+                && entry["SERENO_SOCKET"] == "openpgp")
     );
 
     // Lockout: three wrong PINs in one dialog. The journal has it before the notification goes
@@ -708,6 +712,7 @@ fn every_decision_type_leaves_an_entry_in_the_journal() {
     assert_eq!(lockouts.len(), 1, "{:?}", env.trail());
     assert_eq!(lockouts[0]["SERENO_KEYGRIP"], *k1);
     assert_eq!(lockouts[0]["PRIORITY"], "4");
+    assert_eq!(lockouts[0]["SERENO_SOCKET"], "openpgp");
     assert!(lockouts[0]["SERENO_REQUESTER"].contains("(pid "));
     assert_eq!(env.notifications().len(), 1);
     assert_eq!(*env.notices.journaled_first.lock().unwrap(), [true]);

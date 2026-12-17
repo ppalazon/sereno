@@ -2,14 +2,15 @@
 //!
 //! The Requester is the nearest ancestor of the connecting process that is neither a `GnuPG`
 //! client (`gpg`, `gpg-connect-agent`, ...) nor a forwarder (`git`, which starts one `gpg` per
-//! signature for its parent); a connecting process that is neither is its own Requester. A
+//! signature for its parent; `ssh`, `scp`, `sftp`, `ssh-add` and `ssh-keygen`, each run of which is
+//! a new process); a connecting process that is neither is its own Requester. A
 //! forwarder lives for one command, so a session on it would end with it: the program that started
 //! it is asked for and holds the Access Session, and the forwarder stays in the displayed chain.
 //! Everything comes from `SO_PEERCRED` and `/proc`, never from what the client says.
 //!
 //! A forwarder is recognised by the resolved path of its executable, in a system directory, and
 //! never by its process name: any program can rename itself (`prctl(PR_SET_NAME)`) or run from a
-//! copy named `git`, and would then make its parent the Requester. A `git` at another path, or one
+//! copy named `git` or `ssh`, and would then make its parent the Requester. A forwarder at another path, or one
 //! whose executable cannot be read, is an ordinary program and is its own Requester; the cost is
 //! one more PIN prompt, never less protection.
 //!
@@ -54,15 +55,30 @@ const GNUPG_CLIENTS: &[&str] = &[
     "keyboxd",
 ];
 
-/// Programs that start `gpg` for the program that started them, once per command. Matched by the
-/// resolved path of the executable, never by name. They are shown in the chain but are never the
-/// Requester.
+/// Programs that use the agent for the program that started them, once per command: `git` starts
+/// one `gpg` per signature, and every `ssh` run is a new process. Matched by the resolved path of
+/// the executable, never by name. They are shown in the chain but are never the Requester.
 const FORWARDERS: &[&str] = &[
     "/usr/bin/git",
     "/bin/git",
     "/usr/local/bin/git",
     "/usr/lib/git-core/git",
     "/usr/libexec/git-core/git",
+    "/usr/bin/ssh",
+    "/bin/ssh",
+    "/usr/local/bin/ssh",
+    "/usr/bin/scp",
+    "/bin/scp",
+    "/usr/local/bin/scp",
+    "/usr/bin/sftp",
+    "/bin/sftp",
+    "/usr/local/bin/sftp",
+    "/usr/bin/ssh-add",
+    "/bin/ssh-add",
+    "/usr/local/bin/ssh-add",
+    "/usr/bin/ssh-keygen",
+    "/bin/ssh-keygen",
+    "/usr/local/bin/ssh-keygen",
 ];
 
 /// The suffix the kernel adds to the path of an executable that was removed or replaced.
@@ -482,6 +498,77 @@ mod tests {
             .add(200, 100, 20, "git", Some("/usr/bin/git (deleted)"))
             .add(300, 200, 30, "gpg", Some("/usr/bin/gpg"));
         assert_eq!(tree.procfs().resolve(300).id().pid, 100);
+    }
+
+    #[test]
+    fn every_ssh_client_is_shown_but_the_program_that_started_it_is_the_requester() {
+        for (name, dir) in [
+            ("ssh", "/usr/bin"),
+            ("scp", "/usr/bin"),
+            ("sftp", "/bin"),
+            ("ssh-add", "/usr/local/bin"),
+            ("ssh-keygen", "/usr/bin"),
+        ] {
+            let tree = Tree::new(&format!("forwarder-{name}"));
+            let path = format!("{dir}/{name}");
+            tree.add(1, 0, 1, "init", Some("/sbin/init"))
+                .add(100, 1, 10, "kitty", Some("/usr/bin/kitty"))
+                .add(200, 100, 20, "bash", Some("/usr/bin/bash"))
+                .add(300, 200, 30, name, Some(&path))
+                // The next run of the same shell.
+                .add(400, 200, 40, name, Some(&path));
+            let first = tree.procfs().resolve(300);
+            assert_eq!(first.id().pid, 200, "{name}");
+            assert!(!first.is_weak(), "{name}");
+            assert_eq!(first.describe(), format!("{name} ← bash ← kitty"));
+            assert_eq!(first.id(), tree.procfs().resolve(400).id(), "{name}");
+        }
+    }
+
+    #[test]
+    fn scp_keeps_the_ssh_it_started_in_the_chain() {
+        let tree = Tree::new("scp-ssh");
+        tree.add(1, 0, 1, "init", Some("/sbin/init"))
+            .add(100, 1, 10, "kitty", Some("/usr/bin/kitty"))
+            .add(200, 100, 20, "bash", Some("/usr/bin/bash"))
+            .add(300, 200, 30, "scp", Some("/usr/bin/scp"))
+            .add(400, 300, 40, "ssh", Some("/usr/bin/ssh"));
+        let requester = tree.procfs().resolve(400);
+        assert_eq!(requester.id().pid, 200);
+        assert_eq!(requester.describe(), "ssh ← scp ← bash ← kitty");
+    }
+
+    #[test]
+    fn a_process_that_only_calls_itself_ssh_is_no_forwarder() {
+        let tree = Tree::new("fake-ssh");
+        tree.add(1, 0, 1, "init", Some("/sbin/init"))
+            .add(100, 1, 10, "bash", Some("/usr/bin/bash"))
+            .add(200, 100, 20, "ssh", None);
+        let requester = tree.procfs().resolve(200);
+        assert_eq!(requester.id().pid, 200);
+        assert_eq!(
+            requester.id().executable,
+            Executable::Comm("ssh".to_owned())
+        );
+        assert!(!requester.is_weak());
+    }
+
+    #[test]
+    fn a_copy_of_ssh_outside_the_system_directories_is_no_forwarder() {
+        let tree = Tree::new("copied-ssh");
+        tree.add(1, 0, 1, "init", Some("/sbin/init"))
+            .add(100, 1, 10, "bash", Some("/usr/bin/bash"))
+            .add(200, 100, 20, "ssh", Some("/tmp/evil/ssh"));
+        assert_eq!(tree.procfs().resolve(200).id().pid, 200);
+    }
+
+    #[test]
+    fn an_ssh_that_was_replaced_on_disk_is_still_a_forwarder() {
+        let tree = Tree::new("deleted-ssh");
+        tree.add(1, 0, 1, "init", Some("/sbin/init"))
+            .add(100, 1, 10, "bash", Some("/usr/bin/bash"))
+            .add(200, 100, 20, "ssh", Some("/usr/bin/ssh (deleted)"));
+        assert_eq!(tree.procfs().resolve(200).id().pid, 100);
     }
 
     #[test]

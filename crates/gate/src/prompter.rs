@@ -9,7 +9,8 @@
 //! # The helper's contract
 //!
 //! ```text
-//! sereno-pin-prompt --operation sign|decrypt --requester TEXT [--weak] --keygrip KEYGRIP
+//! sereno-pin-prompt --operation sign|decrypt --socket openpgp|extra|browser|ssh
+//!                --requester TEXT [--weak] --keygrip KEYGRIP
 //!                [--timeout SECONDS]
 //! ```
 //!
@@ -123,6 +124,7 @@ impl HelperPrompter {
         command
             .env_clear()
             .args(["--operation", request.operation.as_str()])
+            .args(["--socket", request.socket.as_str()])
             .arg("--requester")
             .arg(request.requester.describe());
         if request.requester.is_weak() {

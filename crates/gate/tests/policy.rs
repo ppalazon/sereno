@@ -21,7 +21,8 @@ use std::sync::{Arc, Mutex};
 
 use common::{Client, Launcher, RunningGate, TestHome, process_alive, skipped, text};
 use sereno_gate::{
-    Command, CommandPolicy, DisplayEnv, GateDecision, GatedOperation, GatedRequest, Policy, Verdict,
+    Audit, AuditEvent, Command, CommandPolicy, DisplayEnv, GateDecision, GatedOperation,
+    GatedRequest, Policy, SocketKind, Verdict,
 };
 
 const FORBIDDEN: &str = "ERR 67109115 Forbidden <GPG Agent>";
@@ -767,6 +768,7 @@ fn session_options_never_reach_the_agent() {
     let peer = sereno_gate::Peer {
         cred: sereno_gate::PeerCred { pid, uid: 0 },
         requester: sereno_gate::ProcFs::default().resolve(pid),
+        socket: sereno_gate::SocketKind::OpenPgp,
     };
     let mut session = policy.open_session(&peer);
     let mut check = |params: &[u8]| {
@@ -790,5 +792,48 @@ fn session_options_never_reach_the_agent() {
             matches!(check(option.as_bytes()), Verdict::Deny(_)),
             "{option}"
         );
+    }
+}
+
+#[derive(Default)]
+struct Trail(Mutex<Vec<AuditEvent>>);
+
+impl Audit for Trail {
+    fn record(&self, event: &AuditEvent) {
+        self.0.lock().unwrap().push(event.clone());
+    }
+}
+
+/// The Socket a connection came in on is what every journal entry about it names.
+#[test]
+fn every_decision_of_a_connection_names_the_socket_it_came_through() {
+    let pid = std::process::id();
+    for socket in [
+        SocketKind::OpenPgp,
+        SocketKind::Extra,
+        SocketKind::Browser,
+        SocketKind::Ssh,
+    ] {
+        let trail = Arc::new(Trail::default());
+        let policy = CommandPolicy::new(DisplayEnv::none()).with_audit(Arc::clone(&trail) as _);
+        let peer = sereno_gate::Peer {
+            cred: sereno_gate::PeerCred { pid, uid: 0 },
+            requester: sereno_gate::ProcFs::default().resolve(pid),
+            socket,
+        };
+        let mut session = policy.open_session(&peer);
+        let mut check = |name, params: &'static [u8]| session.check(&Command { name, params });
+        // A blocked command, and a key use that the missing display refuses.
+        assert!(matches!(check("OPTION", b"putenv"), Verdict::Deny(_)));
+        assert!(matches!(check("PKSIGN", b""), Verdict::DenyWith(..)));
+        let events = trail.0.lock().unwrap();
+        let sockets: Vec<_> = events
+            .iter()
+            .map(|event| match event {
+                AuditEvent::Blocked { socket, .. } | AuditEvent::Denied { socket, .. } => *socket,
+                other => panic!("unexpected event {other:?}"),
+            })
+            .collect();
+        assert_eq!(sockets, [socket, socket], "{socket:?}");
     }
 }

@@ -4,7 +4,7 @@
     clippy::panic,
     clippy::indexing_slicing
 )]
-use sereno_control::DialogContext;
+use sereno_control::{DialogContext, SocketKind};
 use sereno_dialog::testing::{Xvfb, clear_padding, reference_picture};
 use sereno_dialog::{
     DialogConfig, Field, Form, InfoKind, PromptError, PromptProvider, X11Provider,
@@ -13,11 +13,13 @@ use std::time::{Duration, Instant};
 
 #[test]
 fn gate_context_is_visible_in_both_real_dialog_layouts_without_text_spoofing() {
-    let xvfb = Xvfb::start();
+    // Taller than the default: the Socket line makes this worst-case form exceed 768 pixels.
+    let xvfb = Xvfb::start_sized(1024, 1024);
     let context = DialogContext {
         requester: "git\n\u{202e} ← bash ← kitty".into(),
         weak: true,
         operation: "decrypt".into(),
+        socket: SocketKind::Browser,
         uid: "Alice <alice@example.org>".into(),
         fingerprint: "0123456789ABCDEF0123456789ABCDEF01234567".into(),
         cache: "42 s left".into(),
@@ -34,6 +36,7 @@ fn gate_context_is_visible_in_both_real_dialog_layouts_without_text_spoofing() {
         let form = sereno_pinentry::context_form(Form::secrets(fields), &context);
         assert_eq!(form.info[0].text, "git ← bash ← kitty");
         for text in [
+            "Socket: browser socket (a web page)",
             "Operation: decrypt",
             "User ID: Alice <alice@example.org>",
             "Fingerprint: 0123456789ABCDEF0123456789ABCDEF01234567",

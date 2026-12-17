@@ -170,6 +170,12 @@ fn base_form(mut form: Form, request: &PinentryRequest) -> Form {
     form
 }
 
+/// The dialog line that says which Socket a request came through.
+#[must_use]
+pub fn socket_line(socket: sereno_control::SocketKind) -> String {
+    format!("Socket: {}", socket.describe())
+}
+
 /// Both helper dialogs use the same labelled, bounded Gate context.
 #[must_use]
 pub fn context_form(mut form: Form, context: &sereno_control::DialogContext) -> Form {
@@ -178,6 +184,7 @@ pub fn context_form(mut form: Form, context: &sereno_control::DialogContext) -> 
             InfoKind::Requester,
             sereno_control::display_text(&context.requester),
         )
+        .with_info(InfoKind::Key, socket_line(context.socket))
         .with_info(
             InfoKind::Key,
             format!(
