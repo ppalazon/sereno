@@ -21,7 +21,7 @@ The component that receives every request to use a **Cached Key** and decides wh
 _Avoid_: Proxy, wrapper, firewall
 
 **Requester**:
-The program on whose behalf a **Cached Key** is used: the nearest ancestor of the connecting GnuPG client that is not itself a GnuPG client, identified by the operating system's report of its process and executable.
+The program on whose behalf a **Cached Key** is used: the nearest ancestor of the connecting GnuPG client that is not itself a GnuPG client or `git`, identified by the operating system's report of its process and executable. `git` starts one `gpg` per signature and ends with it, so the program that ran `git` is the Requester and the dialog still shows `git` in the chain.
 _Avoid_: Client, caller, application
 
 **Access Session**:

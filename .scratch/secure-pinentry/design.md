@@ -25,22 +25,23 @@ On X11, show the user who is asking for a private key and why, and require an **
 
 1. Cache miss: the agent calls pinentry. One dialog takes the **Passphrase** and the **Access PIN**, each entered once. The PIN goes to the gate as pending, tied to the keygrip.
 2. The PIN becomes active only after the agent reports success for an operation on that key. A wrong passphrase discards it. The triggering **Requester** gets an **Access Session** automatically.
-3. `PKSIGN`, `PKDECRYPT` and `PKAUTH` from a **Requester** with no live **Access Session** prompt for the PIN.
-4. Three wrong PIN attempts cause **Lockout**: the PIN is discarded, the cache is flushed, and a desktop notification is sent.
-5. **Requester** is the nearest non-GnuPG-client ancestor of the connecting process, identified by PID, start time and executable path. The dialog shows the chain. If the chain is broken, fall back to the connecting process and warn.
+3. `PKSIGN` and `PKDECRYPT` from a **Requester** with no live **Access Session** prompt for the PIN.
+4. A wrong PIN keeps the same PIN dialog open with the attempts left. Three wrong PIN attempts, in one dialog or across dialogs, cause **Lockout**: the PIN is discarded, the cache is flushed, a desktop notification is sent and the dialog closes.
+5. **Requester** is the nearest ancestor of the connecting process that is neither a GnuPG client nor a forwarder, identified by PID, start time and executable path. The only forwarder is `git` (one short-lived process per signature), recognised by the resolved path of its executable in a system directory, never by process name or by the `comm` fallback; the dialog still shows it in the chain (`git ← bash ← kitty`). A `git` elsewhere, or with an unreadable executable, is an ordinary Requester. The dialog shows the chain. If the chain is broken, fall back to the connecting process and warn.
 6. Restarting the gate kills the agent (`PR_SET_PDEATHSIG`), so the cache never outlives the PIN.
 
 ## Policies
 
 - Timing, all configurable: cache `default-cache-ttl` = `max-cache-ttl` = 28800 s; **Access Session** idle expiry 5 min, hard cap 30 min; dialog timeout 60 s (counts as cancel, not a failed attempt).
 - Command allowlist, default-deny:
-  - Gated by PIN: `PKSIGN`, `PKDECRYPT`, `PKAUTH`.
-  - Passed through: `RESET`, `GETINFO`, `HAVEKEY`, `KEYINFO`, `SIGKEY`, `SETKEY`, `SETHASH`, `SETKEYDESC`, `READKEY`.
-  - `OPTION` filtered by option name; allow locale-type options only; block `putenv`, `display`, `xauthority`, `ttyname`, `ttytype` and unlisted names.
+  - Gated by PIN: `PKSIGN`, `PKDECRYPT` (`PKAUTH` does not exist in the 2.4.9 agent).
+  - Passed through: `NOP`, `BYE`, `RESET`, `GETINFO version`, `HAVEKEY`, `KEYINFO`, `SIGKEY`, `SETKEY`, `SETHASH`, `SETKEYDESC`, `READKEY`.
+  - `OPTION` filtered by option name. Pass `agent-awareness`, `lc-ctype`, `lc-messages`. Swallow with `OK` (clients treat an error as fatal): `ttyname`, `ttytype`, `display`, `xauthority`, `pinentry-user-data`, `allow-pinentry-notify`. Answer `putenv` with unknown-option `ERR`. Block `pinentry-mode` and unlisted names. Details: `findings.md`.
   - Blocked with `ERR`: `GET_PASSPHRASE`, `PRESET_PASSPHRASE`, `EXPORT_KEY`, `IMPORT_KEY`, `DELETE_KEY`, `KILLAGENT`, `RELOADAGENT`, and anything unlisted.
 - `DISPLAY` and `XAUTHORITY` are fixed from the gate's own startup environment; client values are ignored. Without a usable X11 display, or on Wayland-only sessions, fail closed with an Assuan `ERR`.
-- Only `S.gpg-agent` is exposed. SSH, browser and extra sockets are disabled.
+- Only `S.gpg-agent` is exposed. The agent runs with `extra-socket none` and `browser-socket none`; the SSH socket cannot be disabled and stays unreachable inside the private namespace.
 - Dialog shows: **Requester** chain; key user ID, fingerprint and operation; the agent's `SETDESC` text labelled untrusted; cache time left; the **Verification Phrase** if enabled.
+- Dialog placement: centred horizontally on the monitor holding the focused window (`_NET_ACTIVE_WINDOW`), else the pointer, else the whole screen; one third down. It cannot be moved while the grabs are held. The focused field shows a static text cursor.
 - **Verification Phrase** is opt-in: `--verification-phrase=<command>` runs the command (no shell) at gate start, sanitizes the output to printable text of at most about 200 characters, and refuses to start if it fails. A fixed phrase comes only via `--verification-phrase-fd N`, never on the command line. It lives only in locked memory and reaches pinentry and the dialog over the private control socket.
 - Paste, passphrase field only: Ctrl+V or Shift+Insert, `CLIPBOARD` only, `UTF8_STRING` or `STRING` only, reject `INCR`, wait at most about 1 s, delete the property immediately, cap at 256 bytes, reject control characters, show "Pasted N characters".
 - Audit: every gate decision goes to the user journal, never including secrets.
@@ -59,19 +60,19 @@ Each step ships with tests and leaves the tree green.
 3. **`secmem`.** Locked, zero-on-drop buffers; `RLIMIT_CORE=0`; `PR_SET_DUMPABLE=0`. Test that a non-dumpable process refuses same-user `/proc/<pid>/mem` reads.
 4. **`dialog`.** X11 window with keyboard and pointer grab, masked input, Requester and key info layout, paste policy, **Verification Phrase** line. Tested against a headless X server.
 5. **`pinentry`.** Assuan server wiring `SETDESC`, `SETPROMPT`, `SETERROR`, `GETPIN`, `CONFIRM`, `MESSAGE`; two-field dialog; sends the pending PIN to the gate control socket.
-6. **`gate` core.** Spawns the real agent in the private namespace (bind-mounting the X11 socket and the Xauthority cookie), supervises it, proxies the OpenPGP socket with the allowlist and `OPTION` filter.
+6. **`gate` core.** Spawns the real agent in the private namespace (a `tmpfs` over its socket directory; the planned X11 bind mounts were not built, see `open-risks.md` R2), supervises it, proxies the OpenPGP socket with the allowlist and `OPTION` filter.
 7. **Gate access control.** `SO_PEERCRED` plus `/proc` Requester resolution; **Access Sessions** with idle and hard expiry; pending-to-active PIN promotion; **Lockout** and notification; journal audit.
 8. **Hardening.** `seccomp` for the dialog helper, then end-to-end tests with real `gpg` 2.4.x signing and decrypting through the gate.
 
-## To verify early
+## Verified early
 
-- Real `ptrace` attach against a non-dumpable same-user process is refused. Only `/proc/<pid>/mem` and `environ` were tested.
-- Keyboard grab together with KeePassXC auto-type (XTest).
-- The allowlist and `OPTION` names against the 2.4.9 agent documentation, including that `OPTION putenv` exists.
-- That a cache hit never reaches pinentry, in `gpg-agent` 2.4.9 source or a trace.
+All four early checks are done (ticket 01). Results, evidence and the agent settings they imply are in `findings.md`.
 
 ## Known limits
 
+- Keys without a passphrase skip the **Access PIN**: the agent has no **Cached Key** for them, so the Gate forwards `PKSIGN` and `PKDECRYPT` unchecked. Only passphrase-protected keys are gated.
+- Isolation is partial. The agent runs in a private user and mount namespace with a `tmpfs` over its socket directory only; there are no bind mounts and no `pivot_root`, so it sees the host file system. A same-user process outside the namespace may still read its memory (open risk R1, unresolved). The real-namespace tests are unverified on a host without user namespaces. See `open-risks.md`.
 - Any X11 client can capture the screen, so a **Verification Phrase** shown once can be copied into a fake dialog.
+- A keyboard grab does not hide keystrokes from `XRecord`, XInput2 raw events or `XQueryKeymap` polling.
 - No screen-reader support.
 - Later hardening option: run the agent under a separate system UID.

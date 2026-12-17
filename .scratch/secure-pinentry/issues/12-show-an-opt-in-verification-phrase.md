@@ -4,8 +4,26 @@
 
 **Blocked by:** 07 (Require the Access PIN from a second Requester)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] The Gate runs the command itself with no shell; output sanitized to printable text, about 200 characters at most.
-- [ ] If the command fails the Gate refuses to start.
-- [ ] The phrase never appears in argv, environment or files; it reaches pinentry and the dialog over the private control socket.
+- [x] The Gate runs the command itself with no shell; output sanitized to printable text, about 200 characters at most.
+- [x] If the command fails the Gate refuses to start.
+- [x] The phrase never appears in argv, environment or files; it reaches pinentry and the dialog over the private control socket.
+
+## Comments
+
+From ticket 07: the control socket is at `<runtime>/control` (0600, env `SP_GATE_CONTROL` for the agent); its wire format lives in the `sp-control` crate.
+
+## Answer
+
+The Gate takes the phrase at start from `--verification-phrase=COMMAND` or `--verification-phrase-fd N` (N >= 3, mutually exclusive) and holds it in locked memory.
+
+- The command is split into argv by the Gate and run directly: no shell, no expansion, stdin closed, stderr dropped, 2 second limit, process group killed afterwards. Only stdout is read (8 KiB).
+- The text is sanitized to printable ASCII: ANSI sequences, controls and non-ASCII bytes are removed, whitespace is collapsed, and at most 200 characters are kept.
+- A failed command, a non-zero exit, a timeout, empty output or oversized output makes the Gate refuse to start. The message names no command text or output.
+- The inherited fd is closed after reading.
+- The phrase is never in argv, environment or files. The agent's pinentry fetches it over the private control socket (`PHRASE_REQUEST`), answered only to the pinentry the Gate launched. The PIN dialog helper reads it from a private stdin pipe after the dialog context.
+- It is shown in a highlighted block in every dialog: passphrase, confirm, message and the Access PIN prompt. The block is sized to the phrase. The form's `Debug` output never prints it.
+- Limit: an X11 screen capture can still copy the displayed phrase.
+
+Seams: sanitizing, parsing and failure cases; CLI option errors and fd handoff; the control-socket exchange and a stranger refused (`access_pin`); all four dialog kinds through a scripted provider; real X11 pixel comparison of the pinentry and the helper dialogs; no phrase in argv, environment, runtime files or logs.
