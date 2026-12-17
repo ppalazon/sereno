@@ -19,21 +19,22 @@
     clippy::panic
 )]
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use sereno_dialog::testing::Xvfb;
 use sereno_gate::{
-    AccessConfig, AccessControl, CommandPolicy, DisplayEnv, Error, Gate, GateConfig,
-    HelperPrompter, Keygrip, ManualClock, SocketKind, UnisolatedLauncher,
+    AccessConfig, AccessControl, Audit, CommandPolicy, DisplayEnv, Error, Gate, GateConfig,
+    HelperPrompter, Journal, Keygrip, ManualClock, SocketKind, UnisolatedLauncher,
 };
 
 const PINENTRY: &str = env!("CARGO_BIN_EXE_sereno-pinentry");
@@ -96,9 +97,53 @@ enum Operation {
     Decrypt,
 }
 
+/// One journal entry: its fields by name.
+type Entry = HashMap<String, String>;
+
+/// A stand-in for `journald`: a datagram socket that receives the native protocol.
+struct FakeJournald {
+    socket: UnixDatagram,
+    path: PathBuf,
+    entries: Mutex<Vec<Entry>>,
+}
+
+impl FakeJournald {
+    fn bind(dir: &Path) -> Self {
+        let path = dir.join("journal");
+        let socket = UnixDatagram::bind(&path).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        Self {
+            socket,
+            path,
+            entries: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Every entry received so far, oldest first. A datagram is queued when `send` returns, so
+    /// an entry written before a request was answered is here.
+    fn entries(&self) -> Vec<Entry> {
+        let mut entries = self.entries.lock().unwrap();
+        let mut buf = vec![0u8; 65_536];
+        while let Ok(n) = self.socket.recv(&mut buf) {
+            let text = String::from_utf8(buf[..n].to_vec()).unwrap();
+            entries.push(
+                text.lines()
+                    .map(|line| {
+                        let (name, value) = line.split_once('=').expect("NAME=value");
+                        (name.to_owned(), value.to_owned())
+                    })
+                    .collect(),
+            );
+        }
+        entries.clone()
+    }
+}
+
 struct Env {
     dir: TempDir,
     xvfb: Xvfb,
+    /// Receives the audit entries of the Gate.
+    journald: FakeJournald,
     gate_socket: PathBuf,
     /// The extra Socket, when the Gate was started with it.
     extra_socket: Option<PathBuf>,
@@ -229,6 +274,15 @@ impl Env {
         Self::start_configured(PASSPHRASE, |config| config.ssh_socket = true)
     }
 
+    /// A Gate that offers every Socket. The agent lists the first key as an ssh key.
+    fn start_with_every_socket() -> Self {
+        Self::start_configured(PASSPHRASE, |config| {
+            config.extra_socket = true;
+            config.browser_socket = true;
+            config.ssh_socket = true;
+        })
+    }
+
     /// Lists exactly the primary keys `keys` (indexes into `self.keys`) as ssh keys. The agent
     /// reads `sshcontrol` on each request.
     fn list_for_ssh(&self, keys: &[usize]) {
@@ -323,6 +377,8 @@ impl Env {
             fs::write(home.join("sshcontrol"), format!("{}\n", keys[0].primary)).unwrap();
         }
         let clock = Arc::new(ManualClock::default());
+        let journald = FakeJournald::bind(dir.path());
+        let audit: Arc<dyn Audit> = Arc::new(Journal::at(&journald.path).unwrap());
         let prompter = HelperPrompter::new(helper_wrapper, display.clone())
             .with_verification_phrase(phrase.clone())
             .with_dialog_timeout(config.dialog_timeout)
@@ -337,9 +393,14 @@ impl Env {
                 Arc::new(prompter),
                 Arc::clone(&clock) as Arc<dyn sereno_gate::Clock>,
             )
-            .with_verification_phrase(phrase),
+            .with_verification_phrase(phrase)
+            .with_audit(Arc::clone(&audit)),
         );
-        let policy = Arc::new(CommandPolicy::new(display).with_gate_decision(access.clone()));
+        let policy = Arc::new(
+            CommandPolicy::new(display)
+                .with_gate_decision(access.clone())
+                .with_audit(audit),
+        );
 
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
@@ -370,6 +431,7 @@ impl Env {
         Self {
             dir,
             xvfb,
+            journald,
             gate_socket,
             extra_socket,
             browser_socket,
@@ -2254,4 +2316,475 @@ fn the_dialog_names_the_browser_socket_and_the_agents_browser_note_is_absent() {
         !dialogs[0].contains("Request from a remote site"),
         "{dialogs:?}"
     );
+}
+
+// End to end with real clients and one scenario per Socket.
+
+/// Whether `tool` starts at all: the exit status does not matter (`ssh-add` has no `-V`).
+fn tool_starts(tool: &str) -> bool {
+    Command::new(tool)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok()
+}
+
+/// The `sshd` and every program of a real-client test, or `None` after a visible skip.
+fn real_clients(test: &str, tools: &[&str]) -> Option<PathBuf> {
+    let Some(sshd) = find_sshd() else {
+        skipped(
+            test,
+            "sshd is not available; real ssh against a test server is NOT verified",
+        );
+        return None;
+    };
+    if let Some(missing) = tools.iter().find(|tool| !tool_starts(tool)) {
+        skipped(test, &format!("{missing} is not available"));
+        return None;
+    }
+    Some(sshd)
+}
+
+/// The name `sh` gives itself, which the dialog shows for a shell: `sh` may be a link.
+fn shell_name() -> String {
+    let shell = fs::canonicalize("/bin/sh").unwrap();
+    shell.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+/// The options that make a real `ssh` talk to the test `sshd` without a user's configuration.
+const SSH_OPTIONS: &str = "-F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=no \
+                           -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR";
+
+/// A shell that runs `script` with `env` added. The shell is the Requester of what it starts, as
+/// an interactive shell or a build script would be; the closing `true` keeps it from replacing
+/// itself with the last command.
+fn shell(script: &str, env: &[(&str, &Path)], current_dir: &Path) -> std::process::Output {
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", &format!("{script}; true"), "sh"])
+        .current_dir(current_dir)
+        .env("SSH_OPTIONS", SSH_OPTIONS)
+        .env_remove("SSH_ASKPASS")
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped());
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    command.output().unwrap()
+}
+
+fn stderr_of(out: &std::process::Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn real_ssh_add_ssh_git_push_and_git_commit_ask_for_the_pin_per_socket_as_the_program_that_ran_them()
+ {
+    let test = "real_ssh_add_ssh_git_push_and_git_commit_ask_for_the_pin_per_socket_as_the_program_that_ran_them";
+    let Some(sshd) = real_clients(test, &["ssh", "ssh-add", "ssh-keygen", "git", "gpg"]) else {
+        return;
+    };
+    let env = Env::start_with_ssh();
+    let gate = env.socket(SocketKind::Ssh).to_path_buf();
+    let dir = env.dir.path();
+    let k1 = env.keys[0].primary.clone();
+    let shell_name = shell_name();
+
+    // `ssh-add -l` lists the key the agent lists as an ssh key. It is a listing, not a use of the
+    // key: no dialog opens, whoever asks.
+    let listing = Command::new("ssh-add")
+        .arg("-l")
+        .env("SSH_AUTH_SOCK", &gate)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(listing.status.success(), "{}", stderr_of(&listing));
+    let blob = ssh_blobs(&gate).remove(0);
+    assert!(
+        String::from_utf8_lossy(&listing.stdout).contains(&ssh_fingerprint(&blob)),
+        "{}",
+        String::from_utf8_lossy(&listing.stdout)
+    );
+    assert!(env.all_dialogs().is_empty(), "{:?}", env.all_dialogs());
+
+    // The server lets in the public key the Gate lists. `git` finds `ssh` through `GIT_SSH`, a
+    // program that becomes the real `ssh`, so `ssh` is a child of `git` as when it is configured.
+    let public = Command::new("ssh-add")
+        .arg("-L")
+        .env("SSH_AUTH_SOCK", &gate)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let sshd = TestSshd::start(&sshd, dir, &public.stdout);
+    let wrapper = dir.join("ssh");
+    fs::write(&wrapper, "#!/bin/sh\nexec ssh $SSH_OPTIONS \"$@\"\n").unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    // `git` signs through `gpg`, which `no-autostart` keeps from starting an agent of its own.
+    fs::write(env.home.join("gpg.conf"), "no-autostart\n").unwrap();
+    let gitconfig = dir.join("gitconfig");
+    fs::write(
+        &gitconfig,
+        "[user]\n\tname = Sereno Test\n\temail = one@example.org\n\tsigningkey = one@example.org\n",
+    )
+    .unwrap();
+    let remote = dir.join("remote.git");
+    let repo = dir.join("repo");
+    let git = |args: &[&str], current_dir: &Path| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(current_dir)
+            .env("GIT_CONFIG_GLOBAL", &gitconfig)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GNUPGHOME", &env.home)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", stderr_of(&out));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    git(&["init", "-q", "--bare", remote.to_str().unwrap()], dir);
+    git(&["init", "-q", "-b", "main", repo.to_str().unwrap()], dir);
+    let port = sshd.port.to_string();
+    let url = format!("ssh://127.0.0.1:{port}{}", remote.display());
+    let vars: Vec<(&str, &Path)> = vec![
+        ("SSH_AUTH_SOCK", &gate),
+        ("GNUPGHOME", &env.home),
+        ("GIT_CONFIG_GLOBAL", &gitconfig),
+        ("GIT_CONFIG_NOSYSTEM", Path::new("1")),
+        ("GIT_TERMINAL_PROMPT", Path::new("0")),
+        ("GIT_SSH", &wrapper),
+        ("HOME", dir),
+    ];
+
+    // One shell, three programs: `git commit -S` uses the OpenPGP socket and takes the Passphrase
+    // and the Access PIN in one dialog. `git push` then logs in over ssh, which is another Socket:
+    // the same shell is asked for the Access PIN alone. The next `ssh` of that shell is not asked.
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    env.helper_says(&["secret 1234"]);
+    let script = format!(
+        "set -e; git commit -q --allow-empty -S -m signed; \
+         git push -q {url} HEAD:refs/heads/main; \
+         ssh $SSH_OPTIONS -p {port} 127.0.0.1 echo logged-in"
+    );
+    let out = shell(&script, &vars, &repo);
+    assert!(out.status.success(), "{}", stderr_of(&out));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "logged-in\n");
+    assert_eq!(
+        git(&["rev-parse", "main"], &remote),
+        git(&["rev-parse", "HEAD"], &repo),
+        "the push arrived"
+    );
+    assert!(
+        matches!(
+            git(&["log", "-1", "--format=%G?"], &repo).as_str(),
+            "G" | "U"
+        ),
+        "the commit is signed"
+    );
+    let unlocks = env.dialogs("sereno-pinentry");
+    let prompts = env.dialogs("sereno-pin-prompt");
+    assert_eq!(unlocks.len(), 1, "{unlocks:?}");
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    // `git commit -S` runs `gpg`, a GnuPG client; `git push` runs `ssh`. The dialog keeps both
+    // in the chain, and the shell that ran `git` is the Requester behind them.
+    assert!(
+        unlocks[0].contains(&format!("git \u{2190} {shell_name} \u{2190} ")),
+        "{unlocks:?}"
+    );
+    assert!(unlocks[0].contains("Operation: sign"), "{unlocks:?}");
+    assert!(
+        prompts[0].contains(&format!("ssh \u{2190} git \u{2190} {shell_name} \u{2190} ")),
+        "{prompts:?}"
+    );
+    for text in [
+        "kind: AccessPin",
+        SSH_SOCKET_LINE,
+        "Operation: authenticate (ssh)",
+    ] {
+        assert!(prompts[0].contains(text), "missing {text}: {prompts:?}");
+    }
+    assert!(!prompts[0].contains("kind: Passphrase"), "{prompts:?}");
+
+    // Another shell has no Access Session on either Socket: its `git commit -S` and its `ssh`
+    // each ask for the Access PIN, and `ssh-add -l` asks nothing.
+    env.helper_says(&["secret 1234", "secret 1234"]);
+    let script = format!(
+        "set -e; git commit -q --allow-empty -S -m again; \
+         ssh-add -l; \
+         ssh $SSH_OPTIONS -p {port} 127.0.0.1 echo again"
+    );
+    let out = shell(&script, &vars, &repo);
+    assert!(out.status.success(), "{}", stderr_of(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).ends_with("again\n"));
+    let prompts = env.dialogs("sereno-pin-prompt");
+    assert_eq!(prompts.len(), 3, "{prompts:?}");
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 1);
+    assert!(prompts[1].contains("Operation: sign"), "{prompts:?}");
+    assert!(
+        prompts[1].contains("Socket: OpenPGP socket (a program on this machine)"),
+        "{prompts:?}"
+    );
+    assert!(
+        prompts[2].contains(&format!("ssh \u{2190} {shell_name} \u{2190} ")),
+        "{prompts:?}"
+    );
+    assert!(prompts[2].contains(SSH_SOCKET_LINE), "{prompts:?}");
+    assert!(env.access.cache_time_left(&grip(&k1)).is_some());
+}
+
+#[test]
+fn a_remote_gpg_over_a_forwarded_extra_socket_signs_after_the_pin_is_proven() {
+    let test = "a_remote_gpg_over_a_forwarded_extra_socket_signs_after_the_pin_is_proven";
+    let Some(sshd) = real_clients(test, &["ssh", "ssh-keygen", "gpg"]) else {
+        return;
+    };
+    let env = Env::start_with_extra();
+    let extra = env.socket(SocketKind::Extra).to_path_buf();
+    let dir = env.dir.path();
+    let k1 = env.keys[0].primary.clone();
+
+    // A login key of its own: the forward is what is tested, not ssh authentication.
+    let login_key = dir.join("login_key");
+    let out = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+        .arg(&login_key)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr_of(&out));
+    let sshd = TestSshd::start(&sshd, dir, &fs::read(dir.join("login_key.pub")).unwrap());
+
+    // The remote host's `GnuPG` home: the public key, and as `S.gpg-agent` the socket that
+    // `ssh -R` binds on the server. The secret key never leaves the local machine.
+    let remote = dir.join("remote");
+    fs::DirBuilder::new().mode(0o700).create(&remote).unwrap();
+    let public = Command::new("gpg")
+        .arg("--homedir")
+        .arg(&env.home)
+        .args(["--batch", "--no-autostart", "--export", "one@example.org"])
+        .output()
+        .unwrap();
+    assert!(public.status.success() && !public.stdout.is_empty());
+    let mut import = Command::new("gpg")
+        .arg("--homedir")
+        .arg(&remote)
+        .args(["--batch", "--no-autostart", "--import"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    import
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&public.stdout)
+        .unwrap();
+    assert!(import.wait().unwrap().success());
+    let message = dir.join("message");
+    fs::write(&message, "signed on a remote host\n").unwrap();
+    let signed = dir.join("remote.gpg");
+
+    // The key is unlocked on this machine, by a program with an Access Session on the OpenPGP
+    // socket. A remote request is another Requester on another Socket: it needs the PIN.
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Gpg, &k1), "OK");
+    assert!(env.dialogs("sereno-pin-prompt").is_empty());
+
+    // `ssh -R` carries the extra socket to the server, where `gpg` runs as `RemoteForward`
+    // users run it. The shell that runs `ssh` is the Requester. A wrong PIN comes first.
+    env.helper_says(&["secret 0000", "secret 1234"]);
+    let port = sshd.port.to_string();
+    let script = format!(
+        "ssh $SSH_OPTIONS -i {key} -o IdentitiesOnly=yes -o IdentityAgent=none \
+         -o ExitOnForwardFailure=yes -R {remote}/S.gpg-agent:{extra} -p {port} 127.0.0.1 \
+         env GNUPGHOME={remote} GPG_TTY=/dev/null TERM=xterm LANG=en_US.UTF-8 \
+         gpg --batch --yes --no-autostart --trust-model always --local-user one@example.org \
+         --sign --output {signed} {message}",
+        key = login_key.display(),
+        remote = remote.display(),
+        extra = extra.display(),
+        signed = signed.display(),
+        message = message.display(),
+    );
+    let out = shell(&script, &[("HOME", dir)], dir);
+    assert!(out.status.success(), "remote gpg: {}", stderr_of(&out));
+
+    // The signature is the local key's, and this machine verifies it.
+    let verify = Command::new("gpg")
+        .arg("--homedir")
+        .arg(&env.home)
+        .args([
+            "--batch",
+            "--no-autostart",
+            "--trust-model",
+            "always",
+            "--verify",
+        ])
+        .arg(&signed)
+        .output()
+        .unwrap();
+    assert!(verify.status.success(), "{}", stderr_of(&verify));
+    assert!(stderr_of(&verify).contains("Good signature"));
+
+    let prompts = env.dialogs("sereno-pin-prompt");
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 1);
+    for text in [
+        "kind: AccessPin",
+        EXTRA_SOCKET_LINE,
+        "Operation: sign",
+        // `ssh` relays for the remote site; the shell that ran it is the Requester.
+        &format!("ssh \u{2190} {} \u{2190} ", shell_name()),
+    ] {
+        assert!(prompts[0].contains(text), "missing {text}: {prompts:?}");
+    }
+    assert_eq!(env.rejections("sereno-pin-prompt").len(), 1);
+
+    // The journal tells the same story: the refusal came first, the signature after it.
+    let entries = env.journald.entries();
+    let on_extra: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry["SERENO_SOCKET"] == "extra")
+        .collect();
+    let denied = on_extra
+        .iter()
+        .position(|entry| entry["SERENO_EVENT"] == "denied")
+        .expect("the wrong PIN is journaled");
+    let allowed = on_extra
+        .iter()
+        .position(|entry| entry["SERENO_EVENT"] == "allowed")
+        .expect("the signature is journaled");
+    assert!(denied < allowed, "{on_extra:?}");
+    assert_eq!(on_extra[denied]["SERENO_REASON"], "Wrong Access PIN");
+    assert_eq!(on_extra[allowed]["SERENO_OPERATION"], "sign");
+    assert_eq!(on_extra[allowed]["SERENO_KEYGRIP"], k1);
+    // The options a remote `gpg` sends to steer a dialog were refused on the way.
+    assert!(
+        on_extra
+            .iter()
+            .any(|entry| entry["SERENO_EVENT"] == "blocked"
+                && entry
+                    .get("SERENO_OPTION")
+                    .is_some_and(|name| name == "ttyname")),
+        "{on_extra:?}"
+    );
+}
+
+/// What a request for a signature gets on `socket` when the Gate answers with a Lockout.
+fn lockout_answer(socket: SocketKind) -> &'static str {
+    if socket == SocketKind::Ssh {
+        "FAILURE"
+    } else {
+        LOCKED_OUT
+    }
+}
+
+/// The Lockout, the expiry of an Access Session and the audit trail on one Socket, as they are on
+/// the OpenPGP socket.
+fn lockout_expiry_and_audit_on(socket: SocketKind) {
+    let env = Env::start_with_every_socket();
+    let k1 = env.keys[0].primary.clone();
+    let name = socket.as_str();
+    let operation = if socket == SocketKind::Ssh {
+        "authenticate"
+    } else {
+        "sign"
+    };
+
+    // First use: the Passphrase and the Access PIN in one dialog. The Requester, this test through
+    // a `gpg` copy, then has an Access Session on this Socket and is not asked again.
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign_on(socket, Via::Gpg, &k1), "OK");
+    assert_eq!(env.sign_on(socket, Via::Gpg, &k1), "OK");
+    assert!(env.dialogs("sereno-pin-prompt").is_empty());
+
+    // Expiry: the session ends after five idle minutes, and the same Requester gives the Access
+    // PIN again.
+    env.clock.advance(Duration::from_secs(6 * 60));
+    env.helper_says(&["secret 1234"]);
+    assert_eq!(env.sign_on(socket, Via::Gpg, &k1), "OK");
+    assert_eq!(env.dialogs("sereno-pin-prompt").len(), 1);
+
+    // Lockout: another program guesses three times. The request fails, the cache is flushed and
+    // the PIN is discarded.
+    env.helper_says(&["secret 0000"; 3]);
+    assert_eq!(
+        env.sign_on(socket, Via::Direct, &k1),
+        lockout_answer(socket)
+    );
+    assert!(!env.agent_has_cached(&k1), "the agent still holds the key");
+    assert_eq!(env.access.cache_time_left(&grip(&k1)), None);
+
+    // The Requester that had a session needs the Passphrase again, and sets a new PIN.
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 5678")]);
+    assert_eq!(env.sign_on(socket, Via::Gpg, &k1), "OK");
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 2);
+
+    // Audit: every decision names this Socket and no other.
+    let entries = env.journald.entries();
+    assert!(
+        entries.iter().all(|entry| entry["SERENO_SOCKET"] == name),
+        "{entries:?}"
+    );
+    let of_kind = |kind: &str| -> Vec<_> {
+        entries
+            .iter()
+            .filter(|entry| entry["SERENO_EVENT"] == kind)
+            .collect()
+    };
+    let allowed = of_kind("allowed");
+    assert_eq!(allowed.len(), 4, "{entries:?}");
+    for entry in &allowed {
+        assert_eq!(entry["SERENO_OPERATION"], operation);
+        assert_eq!(entry["SERENO_KEYGRIP"], k1);
+    }
+    let denied = of_kind("denied");
+    let reasons: Vec<_> = denied
+        .iter()
+        .map(|entry| entry["SERENO_REASON"].as_str())
+        .collect();
+    // Two wrong PINs, and the third one is the Lockout.
+    assert_eq!(reasons.len(), 3, "{reasons:?}");
+    assert_eq!(reasons[..2], ["Wrong Access PIN"; 2]);
+    assert!(reasons[2].starts_with("Lockout"), "{reasons:?}");
+    let lockouts = of_kind("lockout");
+    assert_eq!(lockouts.len(), 1, "{entries:?}");
+    assert_eq!(lockouts[0]["SERENO_KEYGRIP"], k1);
+    assert_eq!(lockouts[0]["PRIORITY"], "4");
+
+    // No secret is in the journal. A PIN is four digits, and a keygrip or a process id may hold
+    // four digits by chance: look for the PINs outside them.
+    let mut text = format!("{entries:?}");
+    assert!(!text.contains(PASSPHRASE), "{text}");
+    text = text.replace(&k1, "");
+    for entry in &entries {
+        if let Some(requester) = entry.get("SERENO_REQUESTER") {
+            text = text.replace(requester.as_str(), "");
+        }
+    }
+    for pin in ["1234", "0000", "5678"] {
+        assert!(!text.contains(pin), "{pin} in {text}");
+    }
+}
+
+#[test]
+fn the_openpgp_socket_locks_out_expires_sessions_and_journals() {
+    lockout_expiry_and_audit_on(SocketKind::OpenPgp);
+}
+
+#[test]
+fn the_extra_socket_locks_out_expires_sessions_and_journals() {
+    lockout_expiry_and_audit_on(SocketKind::Extra);
+}
+
+#[test]
+fn the_browser_socket_locks_out_expires_sessions_and_journals() {
+    lockout_expiry_and_audit_on(SocketKind::Browser);
+}
+
+#[test]
+fn the_ssh_socket_locks_out_expires_sessions_and_journals() {
+    lockout_expiry_and_audit_on(SocketKind::Ssh);
 }

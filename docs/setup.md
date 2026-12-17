@@ -1,10 +1,10 @@
 # Setup guide: run the Gate in front of gpg-agent
 
-This guide takes one user on one X11 machine from a source checkout to `git commit -S` asking for the Passphrase through the Gate. It covers the user namespace requirement, starting the Gate, pointing `gpg` at it, the opt-in Verification Phrase and the known limits. Terms follow `GLOSSARY.md`. The reasons for the design are in `docs/adr/0001-gate-in-front-of-gpg-agent.md`. It does not cover packaging, a systemd unit for the Gate, Wayland, or the agent under a separate user.
+This guide takes one user on one X11 machine from a source checkout to `git commit -S`, `ssh` and `git push` asking for the Access PIN through the Gate. It covers the user namespace requirement, starting the Gate, pointing `gpg` at it, the opt-in extra, browser and ssh Sockets, the opt-in Verification Phrase and the known limits. Terms follow `GLOSSARY.md`. The reasons for the design are in `docs/adr/0001-gate-in-front-of-gpg-agent.md` and `docs/adr/0002-serve-extra-browser-and-ssh-sockets-from-the-gate.md`. It does not cover packaging, a systemd unit for the Gate, Wayland, or the agent under a separate user.
 
 Legend: **[safe]** changes nothing outside the build directory. **[session]** stops or replaces something in your running session.
 
-What has run: the release build, the flag parsing, the Verification Phrase options and the refusal without user namespaces ran on a host that refuses user namespaces. On the same host, the scenarios of "Verify it worked" steps 1 to 5 ran against the `sereno-gate` program with its launcher swapped for one that starts the agent without namespaces, and against a Gate in the test process. The following have not run: starting the Gate with real namespaces (steps 3 and 5), the `systemctl` commands, and `journalctl --user -t sereno-gate`. Whoever first runs them on a host that allows user namespaces should report what differs.
+What has run: the release build, the flag parsing, the Verification Phrase options and the refusal without user namespaces ran on a host that refuses user namespaces. On the same host, the scenarios of "Verify it worked" steps 1 to 5 ran against the `sereno-gate` program with its launcher swapped for one that starts the agent without namespaces, and against a Gate in the test process. On that host, real `ssh-add -l`, `ssh`, `git push` over ssh and `git commit -S` also ran against the Gate in the test process, with an unprivileged `sshd` on the loopback interface (the ssh procedure of step 6 and steps 7 and 8 of "Verify it worked"). A real `gpg` signed over an `ssh -R` forward of the extra Socket in the same way (the extra procedure of step 6). The following have not run: starting the Gate with real namespaces (steps 3 and 5), the `systemctl` commands, `journalctl --user -t sereno-gate`, any browser, and the forward against a remote machine other than the loopback `sshd`. Whoever first runs them on a host that allows user namespaces should report what differs.
 
 ## Quick path
 
@@ -15,6 +15,7 @@ unshare --user --mount true && echo namespaces ok                  # 2
 gpgconf --kill gpg-agent                                           # 3
 echo no-autostart >> "${GNUPGHOME:-$HOME/.gnupg}/gpg.conf"         # 4
 sereno-gate                                                            # 5, keep it running
+# or, with the opt-in Sockets: sereno-gate --enable-ssh-socket --enable-extra-socket
 ```
 
 Then sign something in another terminal:
@@ -65,13 +66,20 @@ The Gate listens on the standard agent socket of your GnuPG home, the path print
 gpgconf --kill gpg-agent
 ```
 
-If systemd starts the agent on demand, it starts again at the next `gpg` call and takes the socket. Stop and mask its units for as long as you use the Gate:
+If systemd starts the agent on demand, it starts again at the next `gpg` call and takes the socket. Stop and mask its units for as long as you use the Gate. Each unit holds one path, and the Gate refuses to start while another process listens on a path it was told to offer:
+
+| Unit | Path it holds | The Gate offers it |
+|---|---|---|
+| `gpg-agent.socket` | `gpgconf --list-dirs agent-socket` | always |
+| `gpg-agent-extra.socket` | `gpgconf --list-dirs agent-extra-socket` | with `--enable-extra-socket` |
+| `gpg-agent-browser.socket` | `gpgconf --list-dirs agent-browser-socket` | with `--enable-browser-socket` |
+| `gpg-agent-ssh.socket` | `gpgconf --list-dirs agent-ssh-socket` | with `--enable-ssh-socket` |
 
 ```bash
 systemctl --user mask --now gpg-agent.service gpg-agent.socket gpg-agent-extra.socket gpg-agent-browser.socket gpg-agent-ssh.socket
 ```
 
-To undo it, run the same command with `unmask` in place of `mask --now`.
+Mask all four units, also those whose Socket you do not enable. A unit left unmasked lets systemd start an ordinary agent on its path, and that agent has no Gate and no Access PIN. To undo it, run the same command with `unmask` in place of `mask --now`.
 
 ### 4. Stop `gpg` from starting its own agent **[session]**
 
@@ -104,12 +112,63 @@ sereno-gate \
 
 The Gate runs in the foreground. Stop it with `Ctrl+C` or `SIGTERM`. That also stops its agent, so the cache and the Access PIN go away together.
 
+### 6. Use the ssh, extra and browser Sockets (optional) **[session]**
+
+Each Socket is off by default. Start the Gate with one flag per Socket you use, then follow the steps for it. Each Socket asks for the Access PIN on its own: a program that proved the PIN on one Socket is asked again on another.
+
+```bash
+sereno-gate --enable-ssh-socket --enable-extra-socket --enable-browser-socket
+```
+
+**ssh (`--enable-ssh-socket`)**
+
+1. List the keys that `ssh` may use. The agent signs over ssh only with a key in `sshcontrol` (or one with `Use-for-ssh`). Add the keygrip of the key, not its fingerprint:
+
+   ```bash
+   gpg --list-secret-keys --with-keygrip
+   echo KEYGRIP >> "${GNUPGHOME:-$HOME/.gnupg}/sshcontrol"
+   ```
+
+2. Point `ssh` at the Gate. The path is the one GnuPG reports, so no new setting is needed:
+
+   ```bash
+   export SSH_AUTH_SOCK="$(gpgconf --list-dirs agent-ssh-socket)"
+   ```
+
+   Put the line in your shell profile or session start so every program inherits it.
+3. Check the listing: `ssh-add -l`. It prints the key and opens no dialog.
+4. Log in or push: `ssh HOST` or `git push`. The first use asks for the Passphrase and the Access PIN, and later uses by the same program ask for nothing. The dialog says `authenticate (ssh)` and names the Socket.
+
+The Gate answers `ssh-add KEY`, `ssh-add -d`, `ssh-add -D`, lock, unlock and every ssh-agent extension with the ssh failure reply. The connection stays open and `ssh` carries on.
+
+**extra (`--enable-extra-socket`)**
+
+1. Forward the extra Socket to the host where `gpg` runs, in `~/.ssh/config` on this machine. Take the local path from `gpgconf --list-dirs agent-extra-socket` and the remote path from `gpgconf --list-dirs agent-socket` run on the remote host:
+
+   ```
+   Host remote
+       RemoteForward /run/user/1000/gnupg/S.gpg-agent /run/user/1000/gnupg/S.gpg-agent.extra
+   ```
+
+   `/run/user/1000/gnupg/...` are example paths. If a stale socket file is left on the remote host, the forward fails unless its `sshd_config` sets `StreamLocalBindUnlink yes`.
+2. Put the public key on the remote host: `gpg --export KEYID | ssh remote gpg --import`.
+3. Run `gpg --sign FILE` on the remote host. A dialog on this machine asks for the Access PIN, names the extra Socket and shows `ssh` and the program that ran it as the Requester. The remote `gpg` carries on when the Gate refuses its environment options.
+
+The Gate refuses key listings and every command but signing and decrypting on this Socket, as the agent's restricted mode does. `gpg --request-origin` fails.
+
+**browser (`--enable-browser-socket`)**
+
+No step is needed. A tool that opens the path from `gpgconf --list-dirs agent-browser-socket` directly is answered as on the extra Socket, and the dialog names a web browser. `gpg` 2.4.9 never opens this Socket itself.
+
 ## Flags
 
 A DURATION is whole seconds, or a number with the unit `s`, `m`, `h` or `d` (`90`, `5m`, `8h`). It is positive and at most 2147483647 seconds. Each flag also takes the form `--flag=VALUE`.
 
 | Flag | Default | What it does |
 |---|---|---|
+| `--enable-extra-socket` | off | Offer the extra Socket at `gpgconf --list-dirs agent-extra-socket`, for a remote `gpg` over a forwarded socket. |
+| `--enable-browser-socket` | off | Offer the browser Socket at `gpgconf --list-dirs agent-browser-socket`, for a tool that opens it directly. |
+| `--enable-ssh-socket` | off | Offer the ssh Socket at `gpgconf --list-dirs agent-ssh-socket`, the path `SSH_AUTH_SOCK` points at. |
 | `--cache-ttl DURATION` | `8h` | How long the agent keeps a Cached Key (`default-cache-ttl`, `max-cache-ttl` and their `-ssh` twins). Also the life of the Access PIN. |
 | `--session-idle-timeout DURATION` | `5m` | An Access Session ends after this long without use. |
 | `--session-hard-cap DURATION` | `30m` | An Access Session ends this long after it began, however busy it was. Not shorter than the idle timeout. |
@@ -154,7 +213,9 @@ The phrase lives in locked memory and reaches the dialogs over private pipes. It
 3. Run it from a different program, for example another terminal. A dialog asks for the Access PIN only.
 4. Enter a wrong PIN from that second program. The same window stays open, shows "Wrong Access PIN. 2 attempts left." and empties the field. Enter two more wrong PINs. The third one is a Lockout: the window closes, the key leaves the cache, the PIN is discarded, a notification appears, and the next request asks for the Passphrase again. Wrong PINs count across dialogs: Escape or a timeout after a wrong PIN ends that dialog and the wrong PIN stays counted.
 5. Run `git commit -S -m test --allow-empty` twice from one shell. The second commit does not ask. The shell is the Requester, because `git` only starts `gpg`; the dialog still shows `git ← bash ← ...`.
-6. Read the audit trail: `journalctl --user -t sereno-gate`. It lists allowed and denied key use, blocked commands, Lockouts and pastes, never a secret.
+6. Read the audit trail: `journalctl --user -t sereno-gate`. It lists allowed and denied key use, blocked commands, Lockouts and pastes, never a secret. Each entry names its Socket.
+7. With `--enable-ssh-socket`, run `ssh-add -l`, then `ssh HOST true` twice from one shell. The listing opens no dialog. The first login asks for the Passphrase and the Access PIN in one dialog that shows `Operation: authenticate (ssh)` and a chain such as `ssh ← bash ← ...`. The second login asks nothing. `git push` over ssh shows `ssh ← git ← bash ← ...`. The shell is the Requester in both.
+8. Run `git commit -S` and then `ssh HOST true` from another shell. Each asks for the Access PIN alone, because a session belongs to one program and one Socket. Three wrong PINs on any Socket are a Lockout for every Socket.
 
 In the passphrase field, Ctrl+V or Shift+Insert pastes from the clipboard (up to 256 bytes) and the dialog shows "Pasted N characters". F2 releases the keyboard and pointer grabs for a short time, so KeePassXC auto-type can reach the dialog.
 
@@ -217,6 +278,7 @@ In the passphrase field, Ctrl+V or Shift+Insert pastes from the clipboard (up to
 1. Stop the Gate with `Ctrl+C`. The agent stops with it.
 2. Remove the `no-autostart` line from `gpg.conf`.
 3. If you masked the systemd units: `systemctl --user unmask gpg-agent.service gpg-agent.socket gpg-agent-extra.socket gpg-agent-browser.socket gpg-agent-ssh.socket`.
+4. If you set `SSH_AUTH_SOCK` for the Gate, point it back at your ssh agent, and remove the `RemoteForward` lines.
 
 Your keys and `GNUPGHOME` are not touched at any step.
 
@@ -227,7 +289,11 @@ Your keys and `GNUPGHOME` are not touched at any step.
 - The Requester is identified from the process table. When `/proc/<pid>/exe` is unreadable, the process name stands in for it. When the parent chain is broken, the connecting process stands in, and the dialog warns that the identity is weaker.
 - `git` is never the Requester: the program that started it is. Two programs that both run `git` are two Requesters. The Gate recognises `git` only by the path of its executable (`/usr/bin/git`, `/bin/git`, `/usr/local/bin/git` and the `git-core` directories). A `git` installed elsewhere is its own Requester, so every commit asks for the Access PIN.
 - Restarting the Gate empties the cache and discards the Access PIN. The Passphrase is needed again.
-- The agent runs without a smart card daemon, without the loopback pinentry (so `gpg --pinentry-mode loopback` fails through the Gate) and with the SSH, extra and browser sockets unreachable. SSH keys served through `gpg-agent` and smart cards are not supported.
+- The agent runs without a smart card daemon and without the loopback pinentry, so `gpg --pinentry-mode loopback` fails through the Gate. Smart cards are not supported.
+- The extra, browser and ssh Sockets exist only with their flag. Until you pass it, nothing listens on that path, and a client of it fails.
+- The ssh Socket lists keys and signs, and nothing else. It signs only with keys the agent lists as ssh keys. `ssh-add KEY`, `ssh-add -d`, `ssh-add -D` and the lock and unlock requests fail, so you cannot add or remove keys through it. Manage ssh keys in `sshcontrol` and with `gpg`.
+- On the extra and browser Sockets the Gate refuses what the agent's restricted mode refuses, and a few more (key listings, `GETINFO` other than `version` and `restricted`, `ISTRUSTED`, `HELP`, `GET_PASSPHRASE`). The full list, with the reason for each, is in `docs/security-tests.md`.
+- On the extra, browser and ssh Sockets the Requester is the local program that relays for the remote site, the web page or the forwarded agent, for example `ssh`'s parent shell. The Gate cannot see the program on the other side.
 - Isolation is partial. The agent runs in a private user and mount namespace, with a `tmpfs` over its socket directory so no host path leads to its socket. There are no bind mounts and no `pivot_root`: the agent sees your whole file system, and it receives `DISPLAY` and `XAUTHORITY` through its environment. A same-user process outside the namespace may still read the namespaced agent's memory, because the user namespace's owner holds all capabilities in it (open risk R1, an inference, not tested). The tests that start the agent in real namespaces skip on a host without user namespaces, so this isolation has not been verified by a passing run. See `backlog/docs/01-sereno/doc-04 - Sereno-open-risks.md` (R1, R2).
 - Keys without a passphrase are not protected by the Access PIN. The agent has no Cached Key for them, so the Gate forwards every signature and decryption with such a key. Protect the key with a passphrase to bring it under the Gate.
 - No screen-reader support.

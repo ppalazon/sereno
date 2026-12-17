@@ -19,6 +19,6 @@ cargo test -p sereno-pinentry
 ```
 
 - `stdio.rs`: the binary over stdio with a scripted prompt provider. The provider exists only in builds with the `scripted-provider` feature (enabled for `cargo test`, absent from the shipped binary) and is chosen by test-only environment variables.
-- `access_pin.rs`: the Gate with a real agent, `sereno-pinentry` and `sereno-pin-prompt`, scripted dialogs and real client processes as Requesters.
+- `access_pin.rs`: the Gate with a real agent, `sereno-pinentry` and `sereno-pin-prompt`, scripted dialogs and real client processes as Requesters. It also runs real `ssh`, `ssh-add`, `git push` over ssh and `git commit -S`, and a real `gpg` over an `ssh -R` forward of the extra Socket, against an unprivileged `sshd` on the loopback interface (`SKIPPED:` without `sshd`, `ssh` or `git`); and one Lockout, expiry and audit scenario per Socket.
 - `pin_prompt.rs`: the helper program, scripted and in a real dialog.
 - `gpg_e2e.rs`: real `gpg` and `gpg-agent` behind the Gate, the real binary and a dialog on a private `Xvfb`, typed into with `XTest`. It needs `Xvfb`.
