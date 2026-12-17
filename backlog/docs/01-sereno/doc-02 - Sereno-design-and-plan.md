@@ -3,7 +3,7 @@ id: doc-02
 title: Sereno design and plan
 type: specification
 created_date: '2026-12-17T13:28:16Z'
-updated_date: '2026-12-17T13:42:04Z'
+updated_date: '2026-12-17T19:54:41Z'
 ---
 # Sereno: design and plan
 
@@ -46,7 +46,7 @@ On X11, show the user who is asking for a private key and why, and require an **
   - `OPTION` filtered by option name. Pass `agent-awareness`, `lc-ctype`, `lc-messages`. Swallow with `OK` (clients treat an error as fatal): `ttyname`, `ttytype`, `display`, `xauthority`, `pinentry-user-data`, `allow-pinentry-notify`. Answer `putenv` with unknown-option `ERR`. Block `pinentry-mode` and unlisted names. Details: `doc-03`.
   - Blocked with `ERR`: `GET_PASSPHRASE`, `PRESET_PASSPHRASE`, `EXPORT_KEY`, `IMPORT_KEY`, `DELETE_KEY`, `KILLAGENT`, `RELOADAGENT`, and anything unlisted.
 - `DISPLAY` and `XAUTHORITY` are fixed from the gate's own startup environment; client values are ignored. Without a usable X11 display, or on Wayland-only sessions, fail closed with an Assuan `ERR`.
-- Only `S.gpg-agent` is exposed. The agent runs with `extra-socket none` and `browser-socket none`; the SSH socket cannot be disabled and stays unreachable inside the private namespace.
+- `S.gpg-agent` is always exposed. The extra, browser and ssh Sockets are opt-in flags, served by the Gate itself under the same Access PIN rules (ADR 0002, `doc-05`). The agent runs with `extra-socket none` and `browser-socket none`; its own ssh socket cannot be disabled and stays inside the private namespace, reached only through the Gate's ssh Socket.
 - Dialog shows: **Requester** chain; key user ID, fingerprint and operation; the agent's `SETDESC` text labelled untrusted; cache time left; the **Verification Phrase** if enabled.
 - Dialog placement: centred horizontally on the monitor holding the focused window (`_NET_ACTIVE_WINDOW`), else the pointer, else the whole screen; one third down. It cannot be moved while the grabs are held. The focused field shows a static text cursor.
 - **Verification Phrase** is opt-in: `--verification-phrase=<command>` runs the command (no shell) at gate start, sanitizes the output to printable text of at most about 200 characters, and refuses to start if it fails. A fixed phrase comes only via `--verification-phrase-fd N`, never on the command line. It lives only in locked memory and reaches pinentry and the dialog over the private control socket.

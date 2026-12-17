@@ -3,7 +3,7 @@ id: doc-05
 title: Gate sockets spec
 type: specification
 created_date: '2026-12-17T17:05:20Z'
-updated_date: '2026-12-17T17:27:54Z'
+updated_date: '2026-12-17T19:54:46Z'
 ---
 Status: ready-for-agent
 
@@ -90,6 +90,7 @@ Both use one command table that answers like the real restricted agent:
 - `GETINFO restricted` answers `OK`, on these two Sockets only. A remote `gpg` treats `Forbidden` on its environment options as success only after that answer.
 - The wire value 67109115 assumes source 4 (GPG Agent) and code 251 (forbidden). The tests confirm it against the real agent.
 - The agent's own "Request from a remote site" prefix does not appear, because the Gate's agent connection is the standard one. The Gate names the Socket in its own dialog.
+- The dialog, the PIN prompt and the journal name the browser Socket `web browser`.
 
 ### ssh
 
@@ -123,10 +124,16 @@ Each row is a case where the Gate is deliberately stricter than the unmodified a
 | `KEYINFO --list`, `--ssh-list` on extra, browser | lists keys with `Remote-list` | `Forbidden` | The Gate cannot read the attribute. |
 | `GETINFO` other than `version`, `restricted` on extra, browser | `s2k_count`, `ephemeral`, `cmd_has_option` answered | `Forbidden` | The OpenPGP table refuses them: they leak agent state. |
 | `ISTRUSTED`, `HELP`, `GET_PASSPHRASE` on extra, browser | allowed | refused | The OpenPGP table refuses them. |
-| `SCD` on extra, browser | `SERIALNO`, `GETATTR KEY-FPR`, `KEYINFO --list=encr` answered | not supported | The agent runs without a smartcard daemon. |
-| `SETKEYDESC` text | prefixed with the remote or browser note | no prefix | The Gate names the Socket in its own dialog. |
+| `SCD` on extra, browser | `KEYINFO --list=encr` answered; `SERIALNO` and `GETATTR KEY-FPR` are refused by the reference too, because there is no card | not supported | The agent runs without a smartcard daemon. |
+| `INPUT`, `OUTPUT` on extra, browser | `OK` for `FD=<n>` | `Forbidden` | They name a file descriptor the agent reads or writes. The OpenPGP table refuses them. |
+| `OPTION ephemeral` on extra, browser | tolerated | `Forbidden` | It changes how the agent keeps keys. |
+| `SIGKEY`, `SETKEY` with several keygrips on extra, browser | `OK` | `IPC parameter error` | The key the Gate judges must be the key the agent uses. |
+| `PKSIGN` with a cache nonce on extra, browser | `D`, `OK` | `Forbidden` | A cache nonce unlocks a key without asking anyone. |
+| Lower-case command names on extra, browser | `nop` answered `OK` | `IPC syntax error` | The text the Gate checks must be the text the agent acts on. |
+| `SETKEYDESC` text | prefixed with the remote or browser note | no prefix | The Gate names the Socket in its own dialog. The harness ignores description texts, so no test compares this row. |
 | ssh sign with a key not listed as an ssh key | signs | `SSH_AGENT_FAILURE` | Closes cross-protocol signing. |
 | ssh types 17, 18, 19, 22, 23, 25, 27 | stub or action | `SSH_AGENT_FAILURE` | They change agent state or its environment, or report success they did not earn. |
+| request identities with bytes after the type | lists keys | `SSH_AGENT_FAILURE` | The agent ignores the extra bytes; the Gate forwards only the text it understood. |
 
 ## Testing Decisions
 

@@ -3,7 +3,7 @@ id: doc-01
 title: Sereno spec
 type: specification
 created_date: '2026-12-17T13:28:16Z'
-updated_date: '2026-12-17T13:42:04Z'
+updated_date: '2026-12-17T19:54:41Z'
 ---
 Status: ready-for-agent
 
@@ -57,7 +57,7 @@ A replacement for the pinentry-and-agent front end that keeps GnuPG's own agent 
 28. As a security-conscious user, I want the Gate and the agent to be non-dumpable, so that other programs running as me cannot read their memory.
 29. As a security-conscious user, I want secrets held in locked, zero-on-drop memory and core dumps disabled, so that they do not reach swap or disk.
 30. As a security-conscious user, I want the agent killed when the Gate exits, so that a cache never outlives the PIN that protects it.
-31. As a security-conscious user, I want only the OpenPGP socket exposed, with SSH, browser and extra sockets disabled, so that no unguarded door remains.
+31. As a security-conscious user, I want the OpenPGP socket always served and the extra, browser and ssh sockets served only when I enable them, so that no unguarded door remains.
 32. As a security-conscious user, I want the Gate to allow only a known list of agent commands, so that unknown commands cannot be used to get at secrets.
 33. As a security-conscious user, I want `GET_PASSPHRASE`, `PRESET_PASSPHRASE`, `EXPORT_KEY`, `IMPORT_KEY`, `DELETE_KEY`, `KILLAGENT` and `RELOADAGENT` blocked, so that a program cannot read, plant or destroy cached secrets.
 34. As a security-conscious user, I want `OPTION` names checked against an allowlist, with `putenv`, `display`, `xauthority`, `ttyname` and `ttytype` blocked, so that clients cannot inject environment into the agent or pinentry.
@@ -100,7 +100,7 @@ A replacement for the pinentry-and-agent front end that keeps GnuPG's own agent 
 - **Verification Phrase.** Opt-in at Gate start. A command (for example `fortune`) is run by the Gate itself with no shell; the output is sanitized to printable text of about 200 characters or less; failure to run it stops the Gate. A fixed phrase is accepted only through an inherited file descriptor, never on the command line. It lives only in locked memory and reaches pinentry and the dialog over the private control socket. A screen capture by any X11 client can still copy a displayed phrase; this limit is documented.
 - **Paste.** Passphrase field only; Ctrl+V or Shift+Insert only; `CLIPBOARD` only; text types only; no incremental transfers; at most about 1 s wait for the owner; the transfer property is deleted immediately; cap 256 bytes; control characters rejected; feedback "Pasted N characters".
 - **Process split.** The PIN prompt that the Gate triggers runs as a separate helper process under a syscall filter with no filesystem or network access. It sends the typed PIN to the Gate over a pipe; the Gate does the comparison.
-- **Sockets.** Only the OpenPGP socket is served. The agent runs with `extra-socket none` and `browser-socket none`. The SSH socket cannot be disabled in 2.4.9 (it is always created and answers the ssh-agent protocol); it stays unreachable because it lives in the agent's private namespace. The agent also runs with `disable-scdaemon` and `no-allow-loopback-pinentry`.
+- **Sockets.** The OpenPGP socket is always served. The extra, browser and ssh Sockets are opt-in (`--enable-extra-socket`, `--enable-browser-socket`, `--enable-ssh-socket`; off by default). The Gate serves them itself under the same Access PIN rules (ADR 0002, `doc-05`). The agent still runs with `extra-socket none` and `browser-socket none`. Its own ssh socket cannot be disabled in 2.4.9; it exists only in its private namespace and is reached only through the Gate's ssh Socket. The agent also runs with `disable-scdaemon` and `no-allow-loopback-pinentry`.
 - **Audit.** Every decision goes to the user journal with no secrets. A **Lockout** also sends a desktop notification.
 - **Stack.** Rust 1.100.1 pinned in `mise.toml`; `x11rb` for X11; a small bundled-font rasterizer for text; own Assuan implementation with no `libassuan` binding; no toolkit, fontconfig or input-method code. GnuPG 2.4.x and newer.
 - **Build order** is in `doc-02` (steps 1 to 8). Step 1, the workspace, is done.
@@ -119,7 +119,7 @@ A replacement for the pinentry-and-agent front end that keeps GnuPG's own agent 
 
 - Wayland-native sessions and Wayland-only clipboard or input handling.
 - Defence against root, kernel attackers or physical access to an unlocked session.
-- SSH keys served through `gpg-agent`, the browser socket and the extra socket.
+- Adding keys over the ssh Socket and `Remote-list` listing. The opt-in extra, browser and ssh Sockets are specified in `doc-05`.
 - Smart cards and hardware tokens.
 - A replacement for `gpg-agent` or any key parsing or private-key cryptography.
 - Screen-reader and accessibility support.
