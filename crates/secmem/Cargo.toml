@@ -1,0 +1,10 @@
+[package]
+name = "sp-secmem"
+description = "Locked, zero-on-drop secret buffers and process hardening."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

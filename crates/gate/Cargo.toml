@@ -1,0 +1,14 @@
+[package]
+name = "sp-gate"
+description = "Gate: authorizes use of cached keys in front of the real gpg-agent."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "sp-gate"
+path = "src/main.rs"
+
+[lints]
+workspace = true

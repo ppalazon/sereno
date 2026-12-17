@@ -1,0 +1,37 @@
+# Secure Pinentry
+
+A passphrase-entry and key-use authorization system for GnuPG on X11. It tells the user who is asking for a private key and why, and it requires an extra check each time a different program wants to use a cached key.
+
+## Language
+
+**Passphrase**:
+The secret that unlocks a private key, entered once when the key is not yet cached.
+_Avoid_: Password, key password
+
+**Access PIN**:
+A temporary four-digit number the user enters once, together with the **Passphrase**, and that is required afterwards to authorize use of the **Cached Key**. It is discarded on **Lockout** or when the **Cached Key** expires.
+_Avoid_: PIN code, security number, second factor
+
+**Cached Key**:
+A private key whose **Passphrase** has been supplied and is held unlocked for a limited lifetime.
+_Avoid_: Loaded key, unlocked key
+
+**Gate**:
+The component that receives every request to use a **Cached Key** and decides whether the **Requester** may proceed.
+_Avoid_: Proxy, wrapper, firewall
+
+**Requester**:
+The program on whose behalf a **Cached Key** is used: the nearest ancestor of the connecting GnuPG client that is not itself a GnuPG client, identified by the operating system's report of its process and executable.
+_Avoid_: Client, caller, application
+
+**Access Session**:
+The period during which one **Requester** may use a **Cached Key** after proving the **Access PIN**, ending after a short idle time.
+_Avoid_: Login, unlock window
+
+**Verification Phrase**:
+An optional text chosen each time the **Gate** starts and shown in every genuine dialog until it stops, so the user can tell a genuine dialog from a fake one.
+_Avoid_: Secret phrase, anti-phishing code, banner
+
+**Lockout**:
+The invalidation of a **Cached Key** and its **Access PIN** after three wrong **Access PIN** attempts, so the **Passphrase** is needed again.
+_Avoid_: Ban, block

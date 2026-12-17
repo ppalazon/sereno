@@ -1,0 +1,10 @@
+[package]
+name = "sp-dialog"
+description = "X11 dialog: grabs, rendering, input, paste policy."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
