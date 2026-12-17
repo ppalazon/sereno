@@ -2,7 +2,9 @@
 //!
 //! The Gate owns the public `OpenPGP` socket (`S.gpg-agent` in `GnuPG`'s socket directory) and
 //! relays every Assuan session to a private `gpg-agent` that it started itself in a private
-//! user and mount namespace.
+//! user and mount namespace. It can offer more [`SocketKind`]s next to it: the extra socket
+//! ([`GateConfig::extra_socket`]) answers like the agent's restricted mode, from a table of the
+//! Gate's own, and reaches the same agent socket.
 //!
 //! # Why clients cannot reach the agent
 //!
@@ -10,7 +12,8 @@
 //! own mount namespace on a private `tmpfs`. No path in the host's file system leads to it. The
 //! Gate, outside the namespace, holds a descriptor of that directory and connects through
 //! `/proc/self/fd`. `--supervised` also means the agent serves nothing but that socket, so the
-//! SSH, browser and extra sockets do not exist at all.
+//! agent's own SSH, browser and extra sockets do not exist at all: one passphrase cache, one
+//! Access PIN record and one Lockout cover every Socket the Gate offers.
 //!
 //! # Extending the relay
 //!

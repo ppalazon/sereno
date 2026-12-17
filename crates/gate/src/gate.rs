@@ -35,6 +35,8 @@ const CONTROL_SOCKET_NAME: &str = "control";
 pub struct Gate {
     // Field order is drop order: the sockets go first, then the agent dies, then the directory.
     public: PublicSocket,
+    /// Every other enabled Socket.
+    others: Vec<(SocketKind, PublicSocket)>,
     control: PublicSocket,
     agent: Agent,
     policy: Arc<dyn Policy>,
@@ -74,8 +76,14 @@ impl Gate {
         policy: Arc<dyn Policy>,
     ) -> Result<Self, Error> {
         config.validate()?;
-        let public_path = config.public_socket_path()?;
+        let public_path = config.socket_path(SocketKind::OpenPgp)?;
         refuse_if_in_use(&public_path)?;
+        let mut other_paths = Vec::new();
+        for kind in config.other_sockets() {
+            let path = config.socket_path(kind)?;
+            refuse_if_in_use(&path)?;
+            other_paths.push((kind, path));
+        }
         let program = config.resolve_agent_program()?;
         let runtime = RuntimeDir::create(&config.runtime_base()?)?;
 
@@ -107,11 +115,18 @@ impl Gate {
         policy.agent_ready(link);
 
         let listener = bind_socket(&public_path)?;
+        let public = PublicSocket {
+            listener,
+            path: public_path,
+        };
+        let mut others = Vec::new();
+        for (kind, path) in other_paths {
+            let listener = bind_socket(&path)?;
+            others.push((kind, PublicSocket { listener, path }));
+        }
         Ok(Self {
-            public: PublicSocket {
-                listener,
-                path: public_path,
-            },
+            public,
+            others,
             control: PublicSocket {
                 listener: control,
                 path: control_path,
@@ -126,6 +141,18 @@ impl Gate {
     #[must_use]
     pub fn public_socket(&self) -> &Path {
         &self.public.path
+    }
+
+    /// The path of the Socket `kind`, or `None` when the Gate does not offer it.
+    #[must_use]
+    pub fn socket_path(&self, kind: SocketKind) -> Option<&Path> {
+        if kind == SocketKind::OpenPgp {
+            return Some(&self.public.path);
+        }
+        self.others
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .map(|(_, socket)| socket.path.as_path())
     }
 
     /// The Gate's private directory (it holds the mount point of the agent's socket directory).
@@ -145,14 +172,18 @@ impl Gate {
     /// Each connection gets a thread; when this returns, they have all finished.
     pub fn serve(&self, stop: &AtomicBool) -> Result<(), Error> {
         let live = Sessions::default();
-        let listener = &self.public.listener;
         let control = &self.control.listener;
-        for socket in [listener, control] {
+        let listeners: Vec<(SocketKind, &UnixListener)> =
+            std::iter::once((SocketKind::OpenPgp, &self.public.listener))
+                .chain(self.others.iter().map(|(kind, s)| (*kind, &s.listener)))
+                .collect();
+        for socket in listeners.iter().map(|(_, l)| *l).chain([control]) {
             socket
                 .set_nonblocking(true)
                 .map_err(|e| Error::io("cannot configure a socket", e))?;
         }
         let result = std::thread::scope(|scope| {
+            let mut polls = Vec::with_capacity(listeners.len() + 1);
             let result = loop {
                 if stop.load(Ordering::Relaxed) || sys::termination_requested() {
                     break Ok(());
@@ -161,17 +192,20 @@ impl Gate {
                     break Err(Error::AgentExited);
                 }
                 self.policy.maintain();
-                let mut polls = [
-                    PollFd::new(listener, PollFlags::IN),
-                    PollFd::new(control, PollFlags::IN),
-                ];
+                polls.clear();
+                polls.push(PollFd::new(control, PollFlags::IN));
+                polls.extend(
+                    listeners
+                        .iter()
+                        .map(|(_, listener)| PollFd::new(*listener, PollFlags::IN)),
+                );
                 match rustix::event::poll(&mut polls, Some(&poll_timeout())) {
                     Ok(_) => {}
                     Err(rustix::io::Errno::INTR) => continue,
                     Err(e) => break Err(Error::io("cannot wait for clients", e.into())),
                 }
-                let [public_ready, control_ready] = polls.map(|poll| !poll.revents().is_empty());
-                if control_ready
+                let mut ready = polls.iter().map(|poll| !poll.revents().is_empty());
+                if ready.next() == Some(true)
                     && let Some(stream) = accept(control)
                     && let Some(cred) = peer_cred(&stream)
                 {
@@ -184,30 +218,46 @@ impl Gate {
                         }
                     });
                 }
-                if !public_ready {
-                    continue;
+                let mut failure = None;
+                for ((kind, listener), ready) in listeners.iter().zip(ready) {
+                    if !ready {
+                        continue;
+                    }
+                    let peer = match listener.accept() {
+                        Ok((peer, _)) => peer,
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                            ) =>
+                        {
+                            continue;
+                        }
+                        Err(e) => {
+                            failure = Some(Error::io("cannot accept a client", e));
+                            break;
+                        }
+                    };
+                    let Ok(handle) = peer.try_clone() else {
+                        continue;
+                    };
+                    let id = live.add(handle);
+                    let live = &live;
+                    let kind = *kind;
+                    scope.spawn(move || {
+                        self.session(kind, peer);
+                        live.remove(id);
+                    });
                 }
-                let peer = match listener.accept() {
-                    Ok((peer, _)) => peer,
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(e) => break Err(Error::io("cannot accept a client", e)),
-                };
-                let Ok(handle) = peer.try_clone() else {
-                    continue;
-                };
-                let id = live.add(handle);
-                let live = &live;
-                scope.spawn(move || {
-                    self.session(SocketKind::OpenPgp, peer);
-                    live.remove(id);
-                });
+                if let Some(e) = failure {
+                    break Err(e);
+                }
             };
             // Blocked sessions wake up and end; the scope then joins them.
             live.shutdown_all();
             result
         });
-        for socket in [listener, control] {
+        for socket in listeners.iter().map(|(_, l)| *l).chain([control]) {
             let _ = socket.set_nonblocking(false);
         }
         result

@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use sereno_dialog::testing::{X, Xvfb};
 use sereno_gate::{
     AccessConfig, AccessControl, CommandPolicy, DisplayEnv, Error, Gate, GateConfig,
-    HelperPrompter, SystemClock, UnisolatedLauncher,
+    HelperPrompter, Journal, SystemClock, UnisolatedLauncher,
 };
 
 const PINENTRY: &str = env!("CARGO_BIN_EXE_sereno-pinentry");
@@ -75,6 +75,8 @@ enum Backend {
     InProcess {
         stop: Arc<AtomicBool>,
         thread: Option<JoinHandle<Result<(), Error>>>,
+        /// Receives the audit entries.
+        journal: UnixDatagram,
     },
     /// The real `sereno-gate` program, its agent in namespaces. `journal` receives its audit entries.
     Program { child: Child, journal: UnixDatagram },
@@ -91,6 +93,11 @@ struct Fixture {
 impl Fixture {
     /// The Gate in this process.
     fn start() -> Self {
+        Self::start_in_process(false)
+    }
+
+    /// The Gate in this process, with the extra Socket if `extra`.
+    fn start_in_process(extra: bool) -> Self {
         let (dir, home, runtime) = prepare_home();
         let xvfb = Xvfb::start();
         let config = GateConfig {
@@ -100,8 +107,12 @@ impl Fixture {
             // The Gate fixes the display for the agent's pinentry; this test's own environment
             // has none.
             display: DisplayEnv::x11(xvfb.display(), None),
+            extra_socket: extra,
             ..GateConfig::default()
         };
+        let journal_path = dir.path().join("journal");
+        let journal = UnixDatagram::bind(&journal_path).unwrap();
+        journal.set_nonblocking(true).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         // The real PIN prompt helper too: a second program is asked through the real dialog.
@@ -111,7 +122,9 @@ impl Fixture {
             Arc::new(SystemClock),
         );
         let policy = Arc::new(
-            CommandPolicy::new(config.display.clone()).with_gate_decision(Arc::new(access)),
+            CommandPolicy::new(config.display.clone())
+                .with_gate_decision(Arc::new(access))
+                .with_audit(Arc::new(Journal::at(journal_path).unwrap())),
         );
         let thread = std::thread::spawn({
             let stop = Arc::clone(&stop);
@@ -136,13 +149,14 @@ impl Fixture {
             backend: Backend::InProcess {
                 stop,
                 thread: Some(thread),
+                journal,
             },
         }
     }
 
-    /// The real `sereno-gate` program with its flags, or `None` (after a `SKIPPED:` line) on a host
-    /// that cannot run it.
-    fn start_program(test: &str) -> Option<Self> {
+    /// The real `sereno-gate` program with its flags (and `--enable-extra-socket` if `extra`), or
+    /// `None` (after a `SKIPPED:` line) on a host that cannot run it.
+    fn start_program(test: &str, extra: bool) -> Option<Self> {
         if !user_namespaces_available() {
             skipped(
                 test,
@@ -167,7 +181,11 @@ impl Fixture {
         let journal = UnixDatagram::bind(&journal_path).unwrap();
         journal.set_nonblocking(true).unwrap();
         let log = fs::File::create(dir.path().join("gate.log")).unwrap();
-        let child = Command::new(gate)
+        let mut command = Command::new(gate);
+        if extra {
+            command.arg("--enable-extra-socket");
+        }
+        let child = command
             .args(["--pinentry-program", PINENTRY])
             .args(["--pin-prompt-program", PIN_PROMPT])
             .arg("--journal-socket")
@@ -321,11 +339,9 @@ impl Fixture {
             .collect()
     }
 
-    /// The audit entries the real program wrote so far (empty for the in-process Gate).
+    /// The audit entries the Gate wrote so far.
     fn journal_entries(&self) -> String {
-        let Backend::Program { journal, .. } = &self.backend else {
-            return String::new();
-        };
+        let (Backend::Program { journal, .. } | Backend::InProcess { journal, .. }) = &self.backend;
         let mut entries = String::new();
         let mut buf = vec![0_u8; 65536];
         while let Ok(n) = journal.recv(&mut buf) {
@@ -338,7 +354,7 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         match &mut self.backend {
-            Backend::InProcess { stop, thread } => {
+            Backend::InProcess { stop, thread, .. } => {
                 stop.store(true, Ordering::Relaxed);
                 if let Some(thread) = thread.take() {
                     let _ = thread.join();
@@ -432,8 +448,13 @@ fn user_namespaces_available() -> bool {
 }
 
 /// A visible skip: written straight to stderr, so the test harness does not capture it.
+/// `SERENO_REQUIRE_SECURITY_TESTS=1` turns it into a failure.
 fn skipped(test: &str, why: &str) {
     let _ = writeln!(std::io::stderr(), "\nSKIPPED: {test}: {why}");
+    assert!(
+        std::env::var("SERENO_REQUIRE_SECURITY_TESTS").map_or(true, |value| value != "1"),
+        "SERENO_REQUIRE_SECURITY_TESTS=1 turns the skip of {test} into a failure: {why}"
+    );
 }
 
 fn text(out: &Output) -> String {
@@ -558,17 +579,21 @@ fn finish_without_a_dialog(mut child: Child, x: &X, what: &str) -> Output {
 /// Runs `scenario` against the Gate in this process and against the real program.
 macro_rules! both_ways {
     ($scenario:ident) => {
+        both_ways!($scenario, false);
+    };
+    // With the extra Socket on as well.
+    ($scenario:ident, $extra:expr) => {
         mod $scenario {
             use super::*;
 
             #[test]
             fn in_process() {
-                super::$scenario(&Fixture::start());
+                super::$scenario(&Fixture::start_in_process($extra));
             }
 
             #[test]
             fn through_the_gate_program() {
-                if let Some(fixture) = Fixture::start_program(stringify!($scenario)) {
+                if let Some(fixture) = Fixture::start_program(stringify!($scenario), $extra) {
                     super::$scenario(&fixture);
                 }
             }
@@ -712,3 +737,90 @@ fn lockout(fixture: &Fixture) {
 }
 
 both_ways!(lockout);
+
+/// A remote host's `gpg` over a forwarded extra socket: its home holds the public key and, as
+/// `S.gpg-agent`, the extra socket of the Gate, as `ssh -R` would place it. Its first use asks
+/// for the Passphrase and the PIN in the dialog; its environment options get "forbidden" and it
+/// carries on.
+fn remote_gpg_over_the_extra_socket(fixture: &Fixture) {
+    let remote = fixture.dir.path().join("remote");
+    fs::DirBuilder::new().mode(0o700).create(&remote).unwrap();
+    let public = Command::new("gpg")
+        .arg("--homedir")
+        .arg(&fixture.home)
+        .args(["--batch", "--no-autostart", "--export"])
+        .output()
+        .unwrap();
+    assert!(public.status.success() && !public.stdout.is_empty());
+    let mut import = Command::new("gpg")
+        .arg("--homedir")
+        .arg(&remote)
+        .args(["--batch", "--no-autostart", "--import"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    import
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&public.stdout)
+        .unwrap();
+    assert!(import.wait().unwrap().success());
+    std::os::unix::fs::symlink(
+        fixture.home.join("S.gpg-agent.extra"),
+        remote.join("S.gpg-agent"),
+    )
+    .unwrap();
+
+    let message = fixture.message();
+    let signed = fixture.dir.path().join("remote.gpg");
+    let gpg = Command::new("gpg")
+        .arg("--homedir")
+        .arg(&remote)
+        .args([
+            "--batch",
+            "--yes",
+            "--no-autostart",
+            "--trust-model",
+            "always",
+        ])
+        .args(["--sign", "--output"])
+        .arg(&signed)
+        .arg(&message)
+        // `gpg` tells the agent its terminal.
+        .env("GPG_TTY", "/dev/null")
+        .env("TERM", "xterm")
+        .env("LANG", "en_US.UTF-8")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let x = fixture.dialog();
+    Fixture::unlock(&x, PASSPHRASE);
+    let out = finish(gpg);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(signed.metadata().unwrap().len() > 0);
+    let verify = fixture.gpg(&["--verify"]).arg(&signed).output().unwrap();
+    assert!(verify.status.success(), "{}", text(&verify));
+    assert!(String::from_utf8_lossy(&verify.stderr).contains("Good signature"));
+
+    // The options were refused on the extra Socket, and the journal says so.
+    let entries = fixture.journal_entries();
+    for option in ["ttyname", "allow-pinentry-notify"] {
+        assert!(
+            entries.contains(&format!("SERENO_OPTION={option}")),
+            "{option} was not refused: {entries}"
+        );
+    }
+    assert!(entries.contains("SERENO_SOCKET=extra"), "{entries}");
+    assert!(entries.contains("SERENO_ACTION=refused"), "{entries}");
+    assert!(
+        entries.contains("SERENO_EVENT=allowed"),
+        "the signature was journaled: {entries}"
+    );
+}
+
+both_ways!(remote_gpg_over_the_extra_socket, true);

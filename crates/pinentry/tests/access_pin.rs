@@ -11,6 +11,7 @@
     clippy::doc_markdown,
     clippy::duration_suboptimal_units,
     clippy::ignored_unit_patterns,
+    clippy::too_many_lines,
     clippy::unused_self,
     clippy::unwrap_used,
     clippy::expect_used,
@@ -32,7 +33,7 @@ use std::time::{Duration, Instant};
 use sereno_dialog::testing::Xvfb;
 use sereno_gate::{
     AccessConfig, AccessControl, CommandPolicy, DisplayEnv, Error, Gate, GateConfig,
-    HelperPrompter, Keygrip, ManualClock, UnisolatedLauncher,
+    HelperPrompter, Keygrip, ManualClock, SocketKind, UnisolatedLauncher,
 };
 
 const PINENTRY: &str = env!("CARGO_BIN_EXE_sereno-pinentry");
@@ -99,6 +100,8 @@ struct Env {
     dir: TempDir,
     xvfb: Xvfb,
     gate_socket: PathBuf,
+    /// The extra Socket, when the Gate was started with it.
+    extra_socket: Option<PathBuf>,
     runtime_dir: PathBuf,
     pinentry_script: PathBuf,
     helper_script: PathBuf,
@@ -195,6 +198,23 @@ impl Env {
 
     fn start_with(passphrase: &str) -> Self {
         Self::start_configured(passphrase, |_| {})
+    }
+
+    /// A Gate that offers the extra Socket too.
+    fn start_with_extra() -> Self {
+        Self::start_configured(PASSPHRASE, |config| config.extra_socket = true)
+    }
+
+    /// The path of `socket`, which the Gate must offer.
+    fn socket(&self, socket: SocketKind) -> &Path {
+        match socket {
+            SocketKind::OpenPgp => &self.gate_socket,
+            SocketKind::Extra => self
+                .extra_socket
+                .as_deref()
+                .expect("the extra Socket is on"),
+            SocketKind::Browser | SocketKind::Ssh => panic!("the Gate does not offer that Socket"),
+        }
     }
 
     fn start_configured(passphrase: &str, configure: impl FnOnce(&mut GateConfig)) -> Self {
@@ -295,17 +315,19 @@ impl Env {
                 };
                 tx.send(Ok((
                     gate.public_socket().to_path_buf(),
+                    gate.socket_path(SocketKind::Extra).map(Path::to_path_buf),
                     gate.runtime_dir().to_path_buf(),
                 )))
                 .unwrap();
                 gate.serve(&stop)
             }
         });
-        let (gate_socket, runtime_dir) = rx.recv().unwrap().expect("the Gate starts");
+        let (gate_socket, extra_socket, runtime_dir) = rx.recv().unwrap().expect("the Gate starts");
         Self {
             dir,
             xvfb,
             gate_socket,
+            extra_socket,
             runtime_dir,
             pinentry_script,
             helper_script,
@@ -365,6 +387,24 @@ impl Env {
 
     /// Runs a client process and returns what each of its rounds got back.
     fn client(&self, via: Via, operation: Operation, grips: &[&str]) -> Vec<String> {
+        let sockets = vec![SocketKind::OpenPgp; grips.len()];
+        self.client_through(&sockets, via, operation, grips)
+    }
+
+    /// Like [`client`](Self::client), with each round through its own Socket: one process, so
+    /// one Requester, across Sockets.
+    fn client_through(
+        &self,
+        sockets: &[SocketKind],
+        via: Via,
+        operation: Operation,
+        grips: &[&str],
+    ) -> Vec<String> {
+        assert_eq!(sockets.len(), grips.len());
+        let paths: Vec<_> = sockets
+            .iter()
+            .map(|socket| self.socket(*socket).to_string_lossy().into_owned())
+            .collect();
         let exe = std::env::current_exe().unwrap();
         let gpg = self.gpg_copy();
         let helper_args = [
@@ -413,7 +453,7 @@ impl Env {
             }
         };
         let out = command
-            .env("SERENO_TEST_SOCKET", &self.gate_socket)
+            .env("SERENO_TEST_SOCKETS", paths.join(","))
             .env("SERENO_TEST_GRIPS", grips.join(","))
             .env(
                 "SERENO_TEST_OPERATION",
@@ -438,6 +478,12 @@ impl Env {
 
     fn sign(&self, via: Via, grip: &str) -> String {
         self.client(via, Operation::Sign, &[grip]).remove(0)
+    }
+
+    /// One signature through `socket`.
+    fn sign_on(&self, socket: SocketKind, via: Via, grip: &str) -> String {
+        self.client_through(&[socket], via, Operation::Sign, &[grip])
+            .remove(0)
     }
 }
 
@@ -483,9 +529,10 @@ fn wait_for(mut condition: impl FnMut() -> bool) {
 /// The client side. Not a test: it does nothing unless the tests above started it.
 #[test]
 fn client_process() {
-    let Some(socket) = std::env::var_os("SERENO_TEST_SOCKET") else {
+    let Some(sockets) = std::env::var("SERENO_TEST_SOCKETS").ok() else {
         return;
     };
+    let sockets: Vec<&str> = sockets.split(',').collect();
     let grips = std::env::var("SERENO_TEST_GRIPS").unwrap();
     let decrypt = std::env::var("SERENO_TEST_OPERATION").unwrap() == "decrypt";
     if std::env::var_os("SERENO_TEST_WAIT_ORPHAN").is_some() {
@@ -509,8 +556,8 @@ fn client_process() {
     }
     // A leading newline: libtest prints its own text in front of the first line.
     println!();
-    for grip in grips.split(',') {
-        let stream = UnixStream::connect(&socket).unwrap();
+    for (grip, socket) in grips.split(',').zip(sockets) {
+        let stream = UnixStream::connect(socket).unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut writer = stream;
         let say = |reader: &mut BufReader<UnixStream>, writer: &mut UnixStream, line: &str| {
@@ -1218,4 +1265,147 @@ fn an_unlock_that_came_without_a_pin_is_flushed() {
     assert_eq!(env.sign(Via::Direct, &k1), "OK");
     assert_eq!(env.dialogs("sereno-pinentry").len(), 2);
     assert!(env.dialogs("sereno-pin-prompt").is_empty());
+}
+
+// The extra Socket: the same Access PIN rules, with the Socket named in every dialog.
+
+const EXTRA_SOCKET_LINE: &str = "Socket: extra socket (a remote site)";
+
+#[test]
+fn a_key_unlocked_on_the_openpgp_socket_still_needs_the_pin_on_the_extra_socket() {
+    let env = Env::start_with_extra();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    env.helper_says(&["secret 1234"]);
+
+    // One process, so one Requester, through four connections. The unlock on the OpenPGP socket
+    // gives it a session there only: the extra Socket asks for the PIN, then the session on it
+    // holds, and the one on the OpenPGP socket was never lost.
+    let results = env.client_through(
+        &[
+            SocketKind::OpenPgp,
+            SocketKind::Extra,
+            SocketKind::Extra,
+            SocketKind::OpenPgp,
+        ],
+        Via::Direct,
+        Operation::Sign,
+        &[&k1, &k1, &k1, &k1],
+    );
+    assert_eq!(results, ["OK"; 4]);
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 1);
+    let prompts = env.dialogs("sereno-pin-prompt");
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert!(prompts[0].contains("kind: AccessPin"), "{prompts:?}");
+    assert!(prompts[0].contains(EXTRA_SOCKET_LINE), "{prompts:?}");
+}
+
+#[test]
+fn the_other_way_round_a_session_on_the_extra_socket_grants_nothing_on_the_openpgp_socket() {
+    let env = Env::start_with_extra();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    env.helper_says(&["secret 1234"]);
+
+    let results = env.client_through(
+        &[SocketKind::Extra, SocketKind::OpenPgp, SocketKind::Extra],
+        Via::Direct,
+        Operation::Sign,
+        &[&k1, &k1, &k1],
+    );
+    assert_eq!(results, ["OK"; 3]);
+    let dialogs = env.dialogs("sereno-pinentry");
+    assert_eq!(dialogs.len(), 1, "{dialogs:?}");
+    assert!(dialogs[0].contains(EXTRA_SOCKET_LINE), "{dialogs:?}");
+    let prompts = env.dialogs("sereno-pin-prompt");
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert!(
+        prompts[0].contains("Socket: OpenPGP socket (a program on this machine)"),
+        "{prompts:?}"
+    );
+}
+
+#[test]
+fn a_cached_key_cannot_be_used_through_the_extra_socket_without_the_pin() {
+    let env = Env::start_with_extra();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+
+    // Another program on the extra Socket: the agent still holds the key, the Gate holds the PIN.
+    // Nobody enters it: nothing is signed, and the agent was not asked to unlock anything.
+    env.helper_says(&["cancel"]);
+    let reply = env.sign_on(SocketKind::Extra, Via::Direct, &k1);
+    assert!(reply.starts_with(CANCELLED), "{reply}");
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 1);
+
+    // A wrong PIN is no better.
+    env.helper_says(&["secret 9999", "cancel"]);
+    let reply = env.sign_on(SocketKind::Extra, Via::Direct, &k1);
+    assert!(reply.starts_with(CANCELLED), "{reply}");
+    assert_eq!(
+        env.rejections("sereno-pin-prompt"),
+        ["Wrong Access PIN. 2 attempts left."]
+    );
+}
+
+#[test]
+fn three_wrong_pins_on_the_extra_socket_are_a_lockout_for_every_socket() {
+    let env = Env::start_with_extra();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+
+    env.helper_says(&["secret 9999", "secret 8888", "secret 7777", "secret 1234"]);
+    assert_eq!(env.sign_on(SocketKind::Extra, Via::Direct, &k1), LOCKED_OUT);
+    // The cache is flushed for everybody: the OpenPGP socket needs the passphrase again.
+    assert_eq!(env.access.cache_time_left(&grip(&k1)), None);
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 5678")]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 2);
+}
+
+#[test]
+fn a_lockout_on_the_openpgp_socket_stops_use_on_the_extra_socket() {
+    let env = Env::start_with_extra();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    env.helper_says(&["secret 1234"]);
+    // One program holds a session on both Sockets.
+    let results = env.client_through(
+        &[SocketKind::OpenPgp, SocketKind::Extra],
+        Via::Direct,
+        Operation::Sign,
+        &[&k1, &k1],
+    );
+    assert_eq!(results, ["OK", "OK"]);
+
+    // Another program wastes three PINs on the OpenPGP socket.
+    env.helper_says(&["secret 9999", "secret 8888", "secret 7777"]);
+    assert_eq!(env.sign(Via::Direct, &k1), LOCKED_OUT);
+    // Neither the old PIN nor an old session works on the extra Socket: the passphrase comes
+    // first, and the new PIN is the one that counts.
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 5678")]);
+    assert_eq!(env.sign_on(SocketKind::Extra, Via::Direct, &k1), "OK");
+    let dialogs = env.dialogs("sereno-pinentry");
+    assert_eq!(dialogs.len(), 2, "{dialogs:?}");
+    assert!(dialogs[1].contains(EXTRA_SOCKET_LINE), "{dialogs:?}");
+}
+
+#[test]
+fn the_dialog_names_the_extra_socket_and_the_agents_remote_site_note_is_absent() {
+    // The agent prefixes the key description with "Note: Request from a remote site." on its own
+    // extra socket. The Gate's agent connection is the standard one: no prefix, and the Gate's
+    // own Socket line says where the request came from.
+    let env = Env::start_with_extra();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign_on(SocketKind::Extra, Via::Direct, &k1), "OK");
+    let dialogs = env.dialogs("sereno-pinentry");
+    assert_eq!(dialogs.len(), 1, "{dialogs:?}");
+    assert!(dialogs[0].contains(EXTRA_SOCKET_LINE), "{dialogs:?}");
+    assert!(
+        !dialogs[0].contains("Request from a remote site"),
+        "{dialogs:?}"
+    );
 }

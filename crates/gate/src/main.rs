@@ -24,6 +24,12 @@ Programs:\n\
   --pinentry-program PATH     the pinentry the agent starts (default: sereno-pinentry)\n\
   --pin-prompt-program PATH   the Access PIN prompt (default: sereno-pin-prompt)\n\
 \n\
+Sockets. The OpenPGP socket (gpgconf agent-socket) is always offered. The others are off by default,\n\
+and each is created at the path gpgconf reports for the GnuPG home. The Gate refuses to start when\n\
+another process listens on an enabled path, and removes a stale socket file.\n\
+  --enable-extra-socket       offer the extra socket (agent-extra-socket) for a remote gpg, with the\n\
+                              restrictions of the agent's restricted mode\n\
+\n\
 Audit: every decision (key use allowed or denied, blocked command, Lockout, paste into the\n\
 passphrase dialog) is written to the systemd journal of the user, without secrets.\n\
   --journal-socket PATH       the journal's native protocol socket (default: /run/systemd/journal/socket)\n\
@@ -98,6 +104,10 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options>, S
         let (name, inline) = split_option(text);
         if matches!(name, "-h" | "--help") && inline.is_none() {
             return Ok(None);
+        }
+        if name == "--enable-extra-socket" && inline.is_none() {
+            config.extra_socket = true;
+            continue;
         }
         if !matches!(
             name,

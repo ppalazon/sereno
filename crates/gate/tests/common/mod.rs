@@ -8,12 +8,14 @@
     clippy::panic
 )]
 
+pub mod differential;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
@@ -21,7 +23,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use sereno_gate::UnisolatedLauncher;
-use sereno_gate::{AgentLauncher, AllowAll, Error, Gate, GateConfig, NamespaceLauncher, Policy};
+use sereno_gate::{
+    AgentLauncher, AllowAll, DisplayEnv, Error, Gate, GateConfig, NamespaceLauncher, Policy,
+    SocketKind,
+};
 
 /// A unique temporary directory, removed on drop.
 pub struct TempDir(PathBuf);
@@ -215,6 +220,8 @@ pub fn wait_for(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool 
 /// as `PR_SET_PDEATHSIG` requires.
 pub struct RunningGate {
     pub public_socket: PathBuf,
+    /// The path of every other Socket the Gate listens on.
+    pub sockets: Vec<(SocketKind, PathBuf)>,
     pub runtime_dir: PathBuf,
     pub agent_pid: u32,
     stop: Arc<AtomicBool>,
@@ -244,8 +251,13 @@ impl RunningGate {
                         return Ok(());
                     }
                 };
+                let sockets = [SocketKind::Extra]
+                    .into_iter()
+                    .filter_map(|kind| Some((kind, gate.socket_path(kind)?.to_path_buf())))
+                    .collect::<Vec<_>>();
                 tx.send(Ok((
                     gate.public_socket().to_path_buf(),
+                    sockets,
                     gate.runtime_dir().to_path_buf(),
                     gate.agent_pid(),
                 )))
@@ -254,8 +266,9 @@ impl RunningGate {
             }
         });
         match rx.recv().unwrap() {
-            Ok((public_socket, runtime_dir, agent_pid)) => Ok(Self {
+            Ok((public_socket, sockets, runtime_dir, agent_pid)) => Ok(Self {
                 public_socket,
+                sockets,
                 runtime_dir,
                 agent_pid,
                 stop,
@@ -270,6 +283,22 @@ impl RunningGate {
 
     pub fn client(&self) -> Client {
         Client::connect(&self.public_socket)
+    }
+
+    /// The path of `kind`, if the Gate listens on it. The `OpenPGP` socket always is.
+    pub fn socket(&self, kind: SocketKind) -> Option<&Path> {
+        if kind == SocketKind::OpenPgp {
+            return Some(&self.public_socket);
+        }
+        self.sockets
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .map(|(_, path)| path.as_path())
+    }
+
+    /// A client of the Socket `kind`, which the Gate must listen on.
+    pub fn client_on(&self, kind: SocketKind) -> Client {
+        Client::connect(self.socket(kind).expect("the Gate listens on that Socket"))
     }
 
     /// Stops serving and tears the Gate and its agent down.
@@ -328,15 +357,21 @@ impl Client {
         self.writer.write_all(bytes).unwrap();
     }
 
-    /// One line without the LF; `None` at end of stream.
-    pub fn line(&mut self) -> Option<String> {
+    /// One line without the LF, byte for byte; `None` at end of stream.
+    pub fn line_bytes(&mut self) -> Option<Vec<u8>> {
         let mut buf = Vec::new();
         let n = self.reader.read_until(b'\n', &mut buf).unwrap();
         if n == 0 {
             return None;
         }
         assert_eq!(buf.pop(), Some(b'\n'), "reply line without LF");
-        Some(String::from_utf8_lossy(&buf).into_owned())
+        Some(buf)
+    }
+
+    /// One line without the LF; `None` at end of stream.
+    pub fn line(&mut self) -> Option<String> {
+        self.line_bytes()
+            .map(|buf| String::from_utf8_lossy(&buf).into_owned())
     }
 
     /// Lines up to and including the final `OK` or `ERR`, or an `INQUIRE`.
@@ -391,9 +426,25 @@ pub fn user_namespaces_available() -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// A visible skip: written straight to stderr, so the test harness does not capture it.
+/// Whether a skipped test must fail instead: `SERENO_REQUIRE_SECURITY_TESTS=1`, for a release
+/// check that must not pass with nothing run.
+pub fn security_tests_required() -> bool {
+    std::env::var("SERENO_REQUIRE_SECURITY_TESTS").is_ok_and(|value| value == "1")
+}
+
+/// A visible skip: written straight to stderr, so the test harness does not capture it. Fails
+/// the test when [`security_tests_required`].
 pub fn skipped(test: &str, why: &str) {
+    skipped_unless(security_tests_required(), test, why);
+}
+
+/// [`skipped`] with the requirement given, so it can be tried without the environment.
+pub fn skipped_unless(required: bool, test: &str, why: &str) {
     let _ = writeln!(std::io::stderr(), "\nSKIPPED: {test}: {why}");
+    assert!(
+        !required,
+        "SERENO_REQUIRE_SECURITY_TESTS=1 turns the skip of {test} into a failure: {why}"
+    );
 }
 
 /// Names of every Unix socket below `root`, as paths relative to it.
@@ -412,4 +463,81 @@ pub fn sockets_below(root: &Path) -> Vec<PathBuf> {
     walk(root, root, &mut out);
     out.sort();
     out
+}
+
+/// An X server on a display number the server picked, so parallel tests never collide.
+pub struct Xvfb {
+    child: Child,
+    pub display: String,
+}
+
+impl Xvfb {
+    pub fn start() -> Option<Self> {
+        let mut child = match Command::new("Xvfb")
+            .args([
+                "-displayfd",
+                "1",
+                "-nolisten",
+                "tcp",
+                "-screen",
+                "0",
+                "320x200x24",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(e) => {
+                skipped(
+                    "tests that need a display",
+                    &format!("Xvfb is not available: {e}"),
+                );
+                return None;
+            }
+        };
+        let mut number = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut number)
+            .unwrap();
+        let number = number.trim();
+        assert!(
+            !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()),
+            "Xvfb did not report a display: {number:?}"
+        );
+        Some(Self {
+            child,
+            display: format!(":{number}"),
+        })
+    }
+
+    pub fn env(&self) -> DisplayEnv {
+        DisplayEnv::x11(self.display.clone(), Some("/gate/xauthority".into()))
+    }
+
+    pub fn stop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for Xvfb {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// The keygrips of the secret key: the signing key first, then the encryption subkey.
+pub fn keygrips(home: &TestHome) -> Vec<String> {
+    let out = home
+        .gpg(&["--with-colons", "--with-keygrip", "--list-secret-keys"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.strip_prefix("grp:::::::::"))
+        .map(|l| l.trim_end_matches(':').to_owned())
+        .collect()
 }

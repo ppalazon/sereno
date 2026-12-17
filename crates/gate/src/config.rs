@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use sereno_control::SocketKind;
+
 use crate::sessions::SessionTimings;
 use crate::{DisplayEnv, Error};
 
@@ -48,6 +50,9 @@ pub struct GateConfig {
     /// The `DISPLAY` and `XAUTHORITY` the agent's pinentry gets, whatever a client asks for.
     /// Defaults to this process's environment.
     pub display: DisplayEnv,
+    /// Offer the extra Socket (`--enable-extra-socket`) at the `agent-extra-socket` path of the
+    /// home.
+    pub extra_socket: bool,
 }
 
 impl Default for GateConfig {
@@ -61,6 +66,7 @@ impl Default for GateConfig {
             session_timings: SessionTimings::default(),
             dialog_timeout: sereno_control::DEFAULT_DIALOG_TIMEOUT,
             display: DisplayEnv::from_process_env(),
+            extra_socket: false,
         }
     }
 }
@@ -177,10 +183,25 @@ impl GateConfig {
             .ok_or_else(|| Error::AgentProgramNotFound(program.display().to_string()))
     }
 
-    /// Where clients look for the agent: `GnuPG`'s own answer for this home.
-    pub(crate) fn public_socket_path(&self) -> Result<PathBuf, Error> {
+    /// The enabled Sockets besides the `OpenPGP` socket, which is always offered.
+    pub(crate) fn other_sockets(&self) -> Vec<SocketKind> {
+        let mut kinds = Vec::new();
+        if self.extra_socket {
+            kinds.push(SocketKind::Extra);
+        }
+        kinds
+    }
+
+    /// Where clients look for the Socket `kind`: `GnuPG`'s own answer for this home.
+    pub(crate) fn socket_path(&self, kind: SocketKind) -> Result<PathBuf, Error> {
+        let name = match kind {
+            SocketKind::OpenPgp => "agent-socket",
+            SocketKind::Extra => "agent-extra-socket",
+            SocketKind::Browser => "agent-browser-socket",
+            SocketKind::Ssh => "agent-ssh-socket",
+        };
         let mut command = Command::new("gpgconf");
-        command.args(["--list-dirs", "agent-socket"]);
+        command.args(["--list-dirs", name]);
         if let Some(home) = self.effective_gnupg_home() {
             command.env("GNUPGHOME", home);
         }
@@ -195,9 +216,7 @@ impl GateConfig {
         if path.is_absolute() {
             Ok(path)
         } else {
-            Err(Error::Gpgconf(format!(
-                "unexpected agent-socket answer {text:?}"
-            )))
+            Err(Error::Gpgconf(format!("unexpected {name} answer {text:?}")))
         }
     }
 

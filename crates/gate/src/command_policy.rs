@@ -21,6 +21,25 @@
 //!
 //! The relay itself handles `END` and `CAN`: they are only valid inside an open inquiry.
 //!
+//! # The extra and browser Sockets
+//!
+//! These two answer like the agent's restricted mode, from a table of the Gate's own: the agent
+//! behind them is the standard one, so it cannot enforce the restriction. Everything the table
+//! above refuses stays refused, and these change as follows.
+//!
+//! | Command | Action |
+//! |---|---|
+//! | `NOP` `BYE` `RESET` `SETKEYDESC` `SETHASH` | forwarded |
+//! | `SIGKEY` `SETKEY` `PKSIGN` `PKDECRYPT` | as above |
+//! | `HAVEKEY <keygrips>`, `KEYINFO <keygrip>` | forwarded; `--list`, `--ssh-list` and every other option are refused |
+//! | `GETINFO version` | forwarded |
+//! | `GETINFO restricted` | answered `OK` by the Gate; every other `GETINFO` is refused |
+//! | `OPTION agent-awareness` | forwarded; every other `OPTION` is refused as forbidden |
+//! | `READKEY` and every command refused above | `ERR` forbidden |
+//!
+//! A remote `gpg` treats "forbidden" for its environment options as success only after it got
+//! `OK` for `GETINFO restricted`.
+//!
 //! The agent parses its input more leniently than the Gate: it skips leading spaces, accepts
 //! `--name` and `name = value`. The policy accepts exactly one spelling of everything it forwards,
 //! so that the text it checked is the text the agent acts on.
@@ -104,6 +123,9 @@ const BLOCKED_OPTIONS: &[&str] = &[
     "pretend-request-origin",
     "ephemeral",
 ];
+
+/// The one option a restricted Socket still takes.
+const RESTRICTED_OPTION: &str = "agent-awareness";
 
 const MAX_OPTION_VALUE: usize = 64;
 
@@ -358,7 +380,7 @@ impl CommandSession {
 
 impl SessionPolicy for CommandSession {
     fn check(&mut self, command: &Command<'_>) -> Verdict {
-        let class = classify(command);
+        let class = classify(self.socket, command);
         if command.name == "SETKEYDESC" {
             let escaped: Vec<_> = command
                 .params
@@ -375,6 +397,7 @@ impl SessionPolicy for CommandSession {
         }
         match class {
             Class::Forward => Verdict::Forward,
+            Class::Answer => Verdict::Swallow,
             Class::Drop => {
                 self.blocked(command, Blocked::Dropped);
                 Verdict::Swallow
@@ -450,13 +473,78 @@ fn display_reason(error: &DisplayError) -> &'static str {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Class {
     Forward,
+    /// Answered `OK` by the Gate, not forwarded and not a refusal.
+    Answer,
     Drop,
     Gated(GatedOperation),
     Deny(ErrorCode),
     DenyWith(ErrorCode, &'static str),
 }
 
-fn classify(command: &Command<'_>) -> Class {
+fn classify(socket: SocketKind, command: &Command<'_>) -> Class {
+    match socket {
+        SocketKind::Extra | SocketKind::Browser => classify_restricted(command),
+        SocketKind::OpenPgp | SocketKind::Ssh => classify_openpgp(command),
+    }
+}
+
+/// The restricted table of the extra and browser Sockets. What it does not name is the
+/// `OpenPGP` table's.
+fn classify_restricted(command: &Command<'_>) -> Class {
+    match command.name {
+        "NOP" | "BYE" | "RESET" | "SETKEYDESC" | "SETHASH" => Class::Forward,
+        "HAVEKEY" => restricted_havekey(command.params),
+        "KEYINFO" if Keygrip::parse(command.params).is_some() => Class::Forward,
+        "KEYINFO" if is_listing(command.params) => Class::Deny(FORBIDDEN),
+        "KEYINFO" => Class::Deny(BAD_PARAMETER),
+        "READKEY" => Class::Deny(FORBIDDEN),
+        "GETINFO" => match command.params {
+            b"version" => Class::Forward,
+            b"restricted" => Class::Answer,
+            _ => Class::Deny(FORBIDDEN),
+        },
+        "OPTION" => restricted_option(command.params),
+        _ => classify_openpgp(command),
+    }
+}
+
+/// `HAVEKEY` takes keygrips and, as an option, a listing of every key.
+fn restricted_havekey(params: &[u8]) -> Class {
+    if params.starts_with(b"--") {
+        return Class::Deny(FORBIDDEN);
+    }
+    let keygrips = !params.is_empty()
+        && params
+            .split(|&b| b == b' ')
+            .all(|token| Keygrip::parse(token).is_some());
+    if keygrips {
+        Class::Forward
+    } else {
+        Class::Deny(BAD_PARAMETER)
+    }
+}
+
+/// `KEYINFO --list` and `--ssh-list`, which list every key.
+fn is_listing(params: &[u8]) -> bool {
+    [&b"--list"[..], b"--ssh-list"].iter().any(|option| {
+        params.strip_prefix(*option).is_some_and(|rest| {
+            rest.first()
+                .is_none_or(|b| matches!(b, b' ' | b'=' | b'\t'))
+        })
+    })
+}
+
+/// Only `agent-awareness` is set; the agent forbids the rest on a restricted connection.
+fn restricted_option(params: &[u8]) -> Class {
+    let name = params.split(|&b| b == b'=').next();
+    if name == Some(RESTRICTED_OPTION.as_bytes()) {
+        classify_option(params)
+    } else {
+        Class::Deny(FORBIDDEN)
+    }
+}
+
+fn classify_openpgp(command: &Command<'_>) -> Class {
     match command.name {
         "NOP" | "BYE" | "RESET" | "HAVEKEY" | "KEYINFO" | "READKEY" | "SETKEYDESC" | "SETHASH" => {
             Class::Forward

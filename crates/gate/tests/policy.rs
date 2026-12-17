@@ -13,13 +13,11 @@
 mod common;
 
 use std::fs;
-use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command as Process, Stdio};
 use std::sync::{Arc, Mutex};
 
-use common::{Client, Launcher, RunningGate, TestHome, process_alive, skipped, text};
+use common::{Client, Launcher, RunningGate, TestHome, Xvfb, keygrips, process_alive, text};
 use sereno_gate::{
     Audit, AuditEvent, Command, CommandPolicy, DisplayEnv, GateDecision, GatedOperation,
     GatedRequest, Policy, SocketKind, Verdict,
@@ -35,66 +33,6 @@ const ONLY_OPTIONS: &str = "ERR 67109115 Only options are allowed";
 const NO_SECRET_KEY: &str = "ERR 67108881 No secret key <GPG Agent>";
 const PASSPHRASE: &str = "correct horse";
 const EVIL: &[&str] = &["evil", "@im=evil"];
-
-/// An X server on a display number the server picked, so parallel tests never collide.
-struct Xvfb {
-    child: Child,
-    display: String,
-}
-
-impl Xvfb {
-    fn start() -> Option<Self> {
-        let mut child = match Process::new("Xvfb")
-            .args([
-                "-displayfd",
-                "1",
-                "-nolisten",
-                "tcp",
-                "-screen",
-                "0",
-                "320x200x24",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            Ok(child) => child,
-            Err(e) => {
-                skipped("policy tests", &format!("Xvfb is not available: {e}"));
-                return None;
-            }
-        };
-        let mut number = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut number)
-            .unwrap();
-        let number = number.trim();
-        assert!(
-            !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()),
-            "Xvfb did not report a display: {number:?}"
-        );
-        Some(Self {
-            child,
-            display: format!(":{number}"),
-        })
-    }
-
-    fn env(&self) -> DisplayEnv {
-        DisplayEnv::x11(self.display.clone(), Some("/gate/xauthority".into()))
-    }
-
-    fn stop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Drop for Xvfb {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
 
 /// A pinentry that logs its argument vector, its environment and every command, and answers
 /// `GETPIN` with [`PASSPHRASE`].
@@ -165,20 +103,6 @@ fn gate(home: &TestHome, display: &DisplayEnv, pinentry: Option<&StubPinentry>) 
         pinentry,
         CommandPolicy::new(display.clone()),
     )
-}
-
-/// The keygrips of the secret key: the signing key first, then the encryption subkey.
-fn keygrips(home: &TestHome) -> Vec<String> {
-    let out = home
-        .gpg(&["--with-colons", "--with-keygrip", "--list-secret-keys"])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", text(&out));
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| l.strip_prefix("grp:::::::::"))
-        .map(|l| l.trim_end_matches(':').to_owned())
-        .collect()
 }
 
 fn greeted(gate: &RunningGate) -> Client {
