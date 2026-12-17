@@ -253,6 +253,13 @@ impl Policy for Scripted {
     fn open_session(&self, _peer: &sereno_gate::Peer) -> Box<dyn SessionPolicy> {
         Box::new(Self)
     }
+
+    fn open_ssh_session(
+        &self,
+        _peer: &sereno_gate::Peer,
+    ) -> Box<dyn sereno_gate::SshSessionPolicy> {
+        Box::new(sereno_gate::AllowAll)
+    }
 }
 
 impl SessionPolicy for Scripted {
@@ -294,6 +301,13 @@ struct Recorder(Arc<std::sync::Mutex<Vec<String>>>);
 impl Policy for Recorder {
     fn open_session(&self, _peer: &sereno_gate::Peer) -> Box<dyn SessionPolicy> {
         Box::new(self.clone())
+    }
+
+    fn open_ssh_session(
+        &self,
+        _peer: &sereno_gate::Peer,
+    ) -> Box<dyn sereno_gate::SshSessionPolicy> {
+        Box::new(sereno_gate::AllowAll)
     }
 }
 

@@ -11,7 +11,7 @@
 mod common;
 
 use common::differential::{
-    AssuanReply, Deviation, Failure, Verdict, compare, recorded, skip_not_run_unless,
+    AssuanReply, Deviation, Failure, SshReply, Verdict, compare, recorded, skip_not_run_unless,
 };
 use sereno_gate::SocketKind;
 
@@ -100,6 +100,58 @@ fn equal_answers_pass_and_the_data_lines_are_compared() {
             &err("ERR 67109139 Unknown IPC command <GPG Agent>"),
             None
         ),
+        Ok(Verdict::BothRefuse)
+    );
+}
+
+const SSH_DEVIATION: Deviation = Deviation {
+    name: "ssh listing",
+    sockets: &[SocketKind::Ssh],
+    applies: |_| true,
+    gate_code: "failure",
+    why: "the Gate refuses what the agent answers",
+};
+
+#[test]
+fn on_the_ssh_socket_a_failure_frame_and_a_closed_connection_are_refusals() {
+    let list = SshReply::Frame(vec![12, 0, 0, 0, 0]);
+    let success = SshReply::Frame(vec![6]);
+    let failure = SshReply::Frame(vec![5]);
+
+    // The Gate answering where the agent refuses is a failure, in any form of answer.
+    for refused in [&failure, &SshReply::Closed, &SshReply::Silent] {
+        let verdict = compare(refused, &success, Some(&SSH_DEVIATION));
+        assert!(
+            matches!(verdict, Err(Failure::MorePermissive { .. })),
+            "{refused:?}: {verdict:?}"
+        );
+    }
+    // The agent's answer and a failure frame from the Gate: only a deviation excuses it, and it
+    // must name the failure frame.
+    let verdict = compare(&list, &failure, None);
+    assert!(
+        matches!(verdict, Err(Failure::UnlistedDeviation { .. })),
+        "{verdict:?}"
+    );
+    assert_eq!(
+        compare(&list, &failure, Some(&SSH_DEVIATION)),
+        Ok(Verdict::Stricter("ssh listing"))
+    );
+    let verdict = compare(&list, &SshReply::Closed, Some(&SSH_DEVIATION));
+    assert!(
+        matches!(verdict, Err(Failure::WrongRefusal { .. })),
+        "{verdict:?}"
+    );
+    // The same bytes are the same answer; other bytes are not.
+    assert_eq!(compare(&list, &list, None), Ok(Verdict::Same));
+    let verdict = compare(&list, &SshReply::Frame(vec![12, 0, 0, 0, 1]), None);
+    assert!(
+        matches!(verdict, Err(Failure::DataDiffers { .. })),
+        "{verdict:?}"
+    );
+    // Both ending the connection in their own way is no failure.
+    assert_eq!(
+        compare(&SshReply::Closed, &failure, None),
         Ok(Verdict::BothRefuse)
     );
 }

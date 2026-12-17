@@ -171,6 +171,20 @@ fn an_entry_says_who_what_and_which_key() {
     assert_eq!(entry["SERENO_SOCKET"], "extra");
     assert_eq!(entry["SERENO_OPTION"], "putenv");
     assert_eq!(entry["SERENO_ACTION"], "dropped");
+
+    // An ssh request has no error code: the client got the one-byte failure.
+    journal.record(&AuditEvent::Blocked {
+        requester: "ssh (pid 8)".to_owned(),
+        socket: SocketKind::Ssh,
+        command: "ssh-agent request 17".to_owned(),
+        option: None,
+        action: Blocked::SshFailure,
+    });
+    let entry = journald.entry();
+    assert_eq!(entry["SERENO_COMMAND"], "ssh-agent request 17");
+    assert_eq!(entry["SERENO_SOCKET"], "ssh");
+    assert_eq!(entry["SERENO_ACTION"], "refused");
+    assert!(!entry.contains_key("SERENO_ERROR_CODE"), "{entry:?}");
 }
 
 #[test]

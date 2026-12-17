@@ -13,14 +13,15 @@
 //!   place before the peer can act on it.
 
 use std::cell::Cell;
-use std::io::BufReader;
+use std::io::{self, BufReader};
 use std::os::unix::net::UnixStream;
 
 use sereno_assuan::{
     AgentClient, Error, ErrorCode, Line, LineReader, LineWriter, Outcome, ParseError, Source,
 };
 
-use crate::policy::{Command, SessionPolicy, Verdict};
+use crate::policy::{Command, SessionPolicy, SshRequest, SshSessionPolicy, SshVerdict, Verdict};
+use crate::ssh;
 
 const SOURCE: Source = Source::GPG_AGENT;
 
@@ -132,6 +133,41 @@ pub(crate) fn run(
         }
         peer_out.flush()?;
     }
+}
+
+/// Serves `peer` on the ssh Socket until it leaves or either side fails.
+///
+/// `agent` is a fresh connection to the agent's ssh socket. Requests and replies are whole
+/// frames ([`crate::ssh`]); a frame the policy forwards reaches the agent as the peer sent it.
+pub(crate) fn run_ssh(
+    agent: UnixStream,
+    peer: UnixStream,
+    policy: &mut dyn SshSessionPolicy,
+) -> io::Result<()> {
+    let mut agent_in = agent.try_clone()?;
+    let mut agent_out = agent;
+    let mut peer_in = BufReader::new(peer.try_clone()?);
+    let mut peer_out = peer;
+    let mut request = Vec::new();
+    let mut reply = Vec::new();
+    while ssh::read_frame(&mut peer_in, ssh::MAX_REQUEST, &mut request)? {
+        let verdict = match request.split_first() {
+            Some((&kind, body)) => policy.check(&SshRequest { kind, body }),
+            // A frame without a type is no request.
+            None => SshVerdict::Failure,
+        };
+        match verdict {
+            SshVerdict::Forward => {
+                ssh::write_frame(&mut agent_out, &request)?;
+                if !ssh::read_frame(&mut agent_in, ssh::MAX_REPLY, &mut reply)? {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                ssh::write_frame(&mut peer_out, &reply)?;
+            }
+            SshVerdict::Failure => ssh::write_frame(&mut peer_out, &[ssh::FAILURE])?,
+        }
+    }
+    Ok(())
 }
 
 /// The agent's final line, held until the policy has seen it.

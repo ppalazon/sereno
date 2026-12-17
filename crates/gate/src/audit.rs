@@ -47,6 +47,8 @@ pub enum Blocked {
     Refused(ErrorCode),
     /// The client got `OK` and the Gate dropped the command.
     Dropped,
+    /// The client got `SSH_AGENT_FAILURE`, the ssh-agent protocol's one refusal.
+    SshFailure,
 }
 
 /// A decision of the Gate.
@@ -84,7 +86,8 @@ pub enum AuditEvent {
         requester: String,
         /// Through which Socket.
         socket: SocketKind,
-        /// Its name, as the client wrote it. Never its parameters.
+        /// Its name, as the client wrote it. Never its parameters. For ssh, `ssh-agent request`
+        /// and the message type.
         command: String,
         /// For `OPTION`: the option's name. Never its value.
         option: Option<String>,
@@ -204,7 +207,7 @@ impl AuditEvent {
                     .as_ref()
                     .map_or_else(|| command.clone(), |name| format!("{command} {name}"));
                 let result = match action {
-                    Blocked::Refused(_) => "refused",
+                    Blocked::Refused(_) | Blocked::SshFailure => "refused",
                     Blocked::Dropped => "dropped",
                 };
                 message = format!("blocked {target} from {requester}{on}: {result}");

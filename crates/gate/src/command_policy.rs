@@ -40,6 +40,19 @@
 //! A remote `gpg` treats "forbidden" for its environment options as success only after it got
 //! `OK` for `GETINFO restricted`.
 //!
+//! # The ssh Socket
+//!
+//! The ssh-agent protocol is binary, so the Assuan tables above do not apply: the relay frames
+//! it ([`SshSessionPolicy`]) and this policy allows messages by type.
+//!
+//! | Message type | Action |
+//! |---|---|
+//! | 11 request identities, nothing after the type | forwarded unchanged |
+//! | every other type 0 to 255: 13 sign request (for now), add (17, 25), remove (18, 19), lock and unlock (22, 23), every extension (27), unlisted types | the one-byte `SSH_AGENT_FAILURE`; the connection stays open |
+//!
+//! A request identities frame with bytes after its type is not what a client sends and not
+//! forwarded: the agent ignores them, and the Gate forwards only text it understood.
+//!
 //! The agent parses its input more leniently than the Gate: it skips leading spaces, accepts
 //! `--name` and `name = value`. The policy accepts exactly one spelling of everything it forwards,
 //! so that the text it checked is the text the agent acts on.
@@ -54,7 +67,10 @@ use sereno_control::{Keygrip, SocketKind};
 use crate::agent::AgentLink;
 use crate::audit::{Audit, AuditEvent, Blocked, NoAudit};
 use crate::display::{DisplayEnv, DisplayError};
-use crate::policy::{Command, Peer, PeerCred, Policy, SessionPolicy, Verdict};
+use crate::policy::{
+    Command, Peer, PeerCred, Policy, SessionPolicy, SshRequest, SshSessionPolicy, SshVerdict,
+    Verdict,
+};
 use crate::requester::Requester;
 
 const SOURCE: Source = Source::GPG_AGENT;
@@ -280,6 +296,14 @@ impl Policy for CommandPolicy {
         })
     }
 
+    fn open_ssh_session(&self, peer: &Peer) -> Box<dyn SshSessionPolicy> {
+        Box::new(SshSession {
+            policy: self.clone(),
+            requester: peer.requester.clone(),
+            socket: peer.socket,
+        })
+    }
+
     fn agent_ready(&self, agent: AgentLink) {
         self.decision.agent_ready(agent);
     }
@@ -290,6 +314,40 @@ impl Policy for CommandPolicy {
 
     fn control_connection(&self, peer: PeerCred, stream: UnixStream) {
         self.decision.control_connection(peer, stream);
+    }
+}
+
+/// `SSH_AGENTC_REQUEST_IDENTITIES`: list the keys.
+const SSH_REQUEST_IDENTITIES: u8 = 11;
+
+/// One client connection on the ssh Socket under the [`CommandPolicy`].
+struct SshSession {
+    policy: CommandPolicy,
+    requester: Requester,
+    socket: SocketKind,
+}
+
+impl SshSessionPolicy for SshSession {
+    fn check(&mut self, request: &SshRequest<'_>) -> SshVerdict {
+        let verdict = classify_ssh(request);
+        if verdict == SshVerdict::Failure {
+            self.policy.audit.record(&AuditEvent::Blocked {
+                requester: self.requester.to_string(),
+                socket: self.socket,
+                command: format!("ssh-agent request {}", request.kind),
+                option: None,
+                action: Blocked::SshFailure,
+            });
+        }
+        verdict
+    }
+}
+
+/// The ssh allowlist: listing, and nothing else.
+fn classify_ssh(request: &SshRequest<'_>) -> SshVerdict {
+    match (request.kind, request.body) {
+        (SSH_REQUEST_IDENTITIES, []) => SshVerdict::Forward,
+        _ => SshVerdict::Failure,
     }
 }
 

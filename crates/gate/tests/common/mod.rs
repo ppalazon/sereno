@@ -252,7 +252,7 @@ impl RunningGate {
                         return Ok(());
                     }
                 };
-                let sockets = [SocketKind::Extra, SocketKind::Browser]
+                let sockets = [SocketKind::Extra, SocketKind::Browser, SocketKind::Ssh]
                     .into_iter()
                     .filter_map(|kind| Some((kind, gate.socket_path(kind)?.to_path_buf())))
                     .collect::<Vec<_>>();

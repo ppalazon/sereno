@@ -102,6 +102,7 @@ impl Gate {
             args: config.agent_args(),
             env,
             socket_dir: runtime.agent_socket_dir().to_path_buf(),
+            ssh_socket: config.ssh_socket,
         })?;
         wait_until_ready(&agent)?;
         let mut link = agent
@@ -268,17 +269,28 @@ impl Gate {
         let Some(cred) = peer_cred(&peer) else {
             return;
         };
-        let Ok(agent) = self.agent.connect() else {
+        let connected = if socket == SocketKind::Ssh {
+            self.agent.connect_ssh()
+        } else {
+            self.agent.connect()
+        };
+        let Ok(agent) = connected else {
             return;
         };
         let requester = ProcFs::default().resolve(cred.pid);
-        let mut policy = self.policy.open_session(&Peer {
+        let peer_info = Peer {
             cred,
             requester,
             socket,
-        });
+        };
         // A failed session only ends that connection; the peer sees it close.
-        let _ = relay::run(agent, peer, policy.as_mut());
+        if socket == SocketKind::Ssh {
+            let mut policy = self.policy.open_ssh_session(&peer_info);
+            let _ = relay::run_ssh(agent, peer, policy.as_mut());
+        } else {
+            let mut policy = self.policy.open_session(&peer_info);
+            let _ = relay::run(agent, peer, policy.as_mut());
+        }
     }
 }
 

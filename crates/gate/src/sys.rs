@@ -5,9 +5,9 @@
 //! # Starting the agent
 //!
 //! [`spawn_agent`] forks by hand instead of using `std::process::Command`. The
-//! child needs file descriptor 3 for the listening socket, and `Command` keeps
-//! its own error pipe in the lowest free descriptors, so a `dup2` onto 3 could
-//! destroy it. The child also has to run syscalls that `Command::pre_exec`
+//! child needs file descriptor 3 for the listening socket (4 for the ssh one), and
+//! `Command` keeps its own error pipe in the lowest free descriptors, so a `dup2`
+//! onto them could destroy it. The child also has to run syscalls that `Command::pre_exec`
 //! cannot report precisely. Between `fork` and `execve` the child is the only
 //! thread of a possibly multi-threaded process, so it does nothing but raw
 //! syscalls on memory prepared before the fork: no allocation, no locks.
@@ -21,12 +21,15 @@
 //!    tree becomes `MS_PRIVATE` so no mount leaks to the host, then a `tmpfs`
 //!    is mounted on the socket directory.
 //! 2. Bind and listen on the agent socket inside that directory, which only
-//!    exists in the private mount namespace.
+//!    exists in the private mount namespace. With an ssh socket, a second one
+//!    next to it.
 //! 3. Open the directory with `O_PATH` and send the descriptor to the Gate over
 //!    a socket pair. The Gate lives outside the namespace and reaches the
 //!    socket only through that descriptor (`/proc/self/fd/N/...`), never
 //!    through a path any other process could resolve.
-//! 4. Move the listening socket to descriptor 3 (`gpg-agent --supervised`).
+//! 4. Move the listening socket to descriptor 3, and the ssh one to 4
+//!    (`gpg-agent --supervised`, whose `LISTEN_FDNAMES` the Gate sets to
+//!    `std` or `std:ssh`).
 //! 5. `PR_SET_PDEATHSIG` last: creating a user namespace gains capabilities,
 //!    which makes the kernel clear a signal set earlier. Then check that the
 //!    parent is still alive, because it may have died before the `prctl`.
@@ -86,6 +89,8 @@ use libc::{c_int, c_void, pid_t};
 
 /// Descriptor where `gpg-agent --supervised` expects the first listening socket.
 const LISTEN_FD: RawFd = 3;
+/// The descriptor of the named ssh socket, the second one the agent inherits.
+const SSH_LISTEN_FD: RawFd = 4;
 /// The Gate's own descriptors are moved above this, clear of [`LISTEN_FD`].
 const FIRST_PRIVATE_FD: c_int = 10;
 const SOCKADDR_PATH_MAX: usize = 107;
@@ -181,7 +186,7 @@ impl Stage {
             Self::Listen => "listen on the agent socket",
             Self::OpenDir => "open the agent socket directory",
             Self::SendDir => "send the agent socket directory to the Gate",
-            Self::ListenerFd => "move the agent socket to descriptor 3",
+            Self::ListenerFd => "move the agent sockets to their descriptors",
             Self::ParentGone => "the Gate exited while the agent was starting",
             Self::Exec => "execute the agent",
         }
@@ -212,6 +217,8 @@ pub(crate) struct SpawnRequest<'a> {
     /// Directory that holds the agent socket (the mount point of the private `tmpfs`).
     pub(crate) socket_dir: &'a Path,
     pub(crate) socket_name: &'a OsStr,
+    /// The name of the agent's ssh socket in the same directory, if it gets one.
+    pub(crate) ssh_socket_name: Option<&'a OsStr>,
     pub(crate) isolation: Isolation,
 }
 
@@ -229,6 +236,7 @@ struct ChildPlan {
     envp: Vec<*const libc::c_char>,
     socket_dir: CString,
     addr: libc::sockaddr_un,
+    ssh_addr: Option<libc::sockaddr_un>,
     uid_map: Vec<u8>,
     gid_map: Vec<u8>,
     parent_pid: pid_t,
@@ -339,6 +347,11 @@ pub(crate) fn spawn_agent(request: &SpawnRequest<'_>) -> Result<Spawned, SpawnEr
         socket_dir: cstring(request.socket_dir.as_os_str().as_bytes())
             .map_err(SpawnError::parent)?,
         addr: sockaddr(&socket_path).map_err(SpawnError::parent)?,
+        ssh_addr: request
+            .ssh_socket_name
+            .map(|name| sockaddr(&request.socket_dir.join(name)))
+            .transpose()
+            .map_err(SpawnError::parent)?,
         uid_map: format!("{uid} {uid} 1\n").into_bytes(),
         gid_map: format!("{gid} {gid} 1\n").into_bytes(),
         // SAFETY: no preconditions.
@@ -452,19 +465,17 @@ unsafe fn child(plan: &ChildPlan) -> (Stage, i32) {
             libc::close(null);
         }
 
-        let listener = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
-        step!(Stage::Socket, listener);
-        step!(
-            Stage::Bind,
-            libc::bind(
-                listener,
-                (&raw const plan.addr).cast::<libc::sockaddr>(),
-                size_of::<libc::sockaddr_un>() as libc::socklen_t,
-            )
-        );
-        // The umask must not take the owner's write bit away: connecting needs it.
-        step!(Stage::Bind, libc::chmod(plan.addr.sun_path.as_ptr(), 0o600));
-        step!(Stage::Listen, libc::listen(listener, 128));
+        let listener = match listen(&plan.addr) {
+            Ok(fd) => fd,
+            Err(failure) => return failure,
+        };
+        let ssh_listener = match &plan.ssh_addr {
+            Some(addr) => match listen(addr) {
+                Ok(fd) => Some(fd),
+                Err(failure) => return failure,
+            },
+            None => None,
+        };
 
         let dir = libc::open(
             plan.socket_dir.as_ptr(),
@@ -474,12 +485,23 @@ unsafe fn child(plan: &ChildPlan) -> (Stage, i32) {
         step!(Stage::SendDir, send_fd(plan.ctl_fd, dir));
         libc::close(dir);
 
-        if listener == LISTEN_FD {
-            // dup2 would be a no-op and keep close-on-exec.
-            step!(Stage::ListenerFd, libc::fcntl(listener, libc::F_SETFD, 0));
-        } else {
-            step!(Stage::ListenerFd, libc::dup2(listener, LISTEN_FD));
-            libc::close(listener);
+        // Out of the way of descriptors 3 and 4 first, so placing one cannot replace the other.
+        let listener = match park(listener) {
+            Ok(fd) => fd,
+            Err(failure) => return failure,
+        };
+        let ssh_listener = match ssh_listener {
+            Some(fd) => match park(fd) {
+                Ok(fd) => Some(fd),
+                Err(failure) => return failure,
+            },
+            None => None,
+        };
+        step!(Stage::ListenerFd, libc::dup2(listener, LISTEN_FD));
+        libc::close(listener);
+        if let Some(fd) = ssh_listener {
+            step!(Stage::ListenerFd, libc::dup2(fd, SSH_LISTEN_FD));
+            libc::close(fd);
         }
 
         step!(
@@ -503,6 +525,56 @@ unsafe fn child(plan: &ChildPlan) -> (Stage, i32) {
         );
     }
     (Stage::Exec, last_errno())
+}
+
+/// Binds and listens on `addr`, a socket that closes on `execve` until it is placed.
+///
+/// # Safety
+///
+/// Must be called in a freshly forked child of a single thread.
+unsafe fn listen(addr: &libc::sockaddr_un) -> Result<c_int, (Stage, i32)> {
+    macro_rules! step {
+        ($stage:expr, $rc:expr) => {
+            if $rc < 0 {
+                return Err(($stage, last_errno()));
+            }
+        };
+    }
+    // SAFETY (whole function): every call receives pointers to memory that outlives it.
+    unsafe {
+        let listener = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        step!(Stage::Socket, listener);
+        step!(
+            Stage::Bind,
+            libc::bind(
+                listener,
+                ptr::from_ref(addr).cast::<libc::sockaddr>(),
+                size_of::<libc::sockaddr_un>() as libc::socklen_t,
+            )
+        );
+        // The umask must not take the owner's write bit away: connecting needs it.
+        step!(Stage::Bind, libc::chmod(addr.sun_path.as_ptr(), 0o600));
+        step!(Stage::Listen, libc::listen(listener, 128));
+        Ok(listener)
+    }
+}
+
+/// Moves `fd` to a descriptor number of at least [`FIRST_PRIVATE_FD`], so that descriptors 3
+/// and 4 are free to be taken.
+///
+/// # Safety
+///
+/// Must be called in a freshly forked child of a single thread; `fd` is consumed.
+unsafe fn park(fd: c_int) -> Result<c_int, (Stage, i32)> {
+    // SAFETY: plain fcntl and close on a descriptor the caller owns.
+    unsafe {
+        let parked = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, FIRST_PRIVATE_FD);
+        if parked < 0 {
+            return Err((Stage::ListenerFd, last_errno()));
+        }
+        libc::close(fd);
+        Ok(parked)
+    }
 }
 
 /// The namespace part of the child; see the module documentation.

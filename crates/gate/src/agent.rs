@@ -15,6 +15,8 @@ use crate::sys::{self, Isolation, SpawnError, SpawnRequest};
 
 /// File name of the agent's socket inside its private directory.
 const AGENT_SOCKET_NAME: &str = "S.gpg-agent";
+/// File name of the agent's ssh socket in the same directory.
+const AGENT_SSH_SOCKET_NAME: &str = "S.gpg-agent.ssh";
 
 /// How to start the agent.
 #[derive(Debug, Clone)]
@@ -28,6 +30,9 @@ pub struct LaunchSpec {
     /// Empty directory the Gate created. The agent's socket lives here, and only in the agent's
     /// private mount namespace.
     pub socket_dir: PathBuf,
+    /// Give the agent a second socket, named `ssh` for it (`GateConfig::agent_env` sets
+    /// `LISTEN_FDNAMES` to match), in the same private directory.
+    pub ssh_socket: bool,
 }
 
 /// Starts the agent. Implementations decide how isolated it is.
@@ -76,6 +81,7 @@ fn launch(spec: &LaunchSpec, isolation: Isolation) -> Result<Agent, Error> {
         env: &spec.env,
         socket_dir: &spec.socket_dir,
         socket_name: OsStr::new(AGENT_SOCKET_NAME),
+        ssh_socket_name: spec.ssh_socket.then(|| OsStr::new(AGENT_SSH_SOCKET_NAME)),
         isolation,
     })
     .map_err(launch_error)?;
@@ -124,6 +130,15 @@ impl Agent {
     pub fn connect(&self) -> io::Result<UnixStream> {
         UnixStream::connect(format!(
             "/proc/self/fd/{}/{AGENT_SOCKET_NAME}",
+            self.socket_dir.as_raw_fd()
+        ))
+    }
+
+    /// Opens a new connection to the agent's ssh socket. It exists only when the agent was
+    /// started with one ([`LaunchSpec::ssh_socket`]).
+    pub fn connect_ssh(&self) -> io::Result<UnixStream> {
+        UnixStream::connect(format!(
+            "/proc/self/fd/{}/{AGENT_SSH_SOCKET_NAME}",
             self.socket_dir.as_raw_fd()
         ))
     }

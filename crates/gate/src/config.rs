@@ -56,6 +56,9 @@ pub struct GateConfig {
     /// Offer the browser Socket (`--enable-browser-socket`) at the `agent-browser-socket` path of
     /// the home.
     pub browser_socket: bool,
+    /// Offer the ssh Socket (`--enable-ssh-socket`) at the `agent-ssh-socket` path of the home,
+    /// and give the agent its own ssh socket, which only the Gate reaches.
+    pub ssh_socket: bool,
 }
 
 impl Default for GateConfig {
@@ -71,6 +74,7 @@ impl Default for GateConfig {
             display: DisplayEnv::from_process_env(),
             extra_socket: false,
             browser_socket: false,
+            ssh_socket: false,
         }
     }
 }
@@ -101,8 +105,9 @@ impl GateConfig {
 
     /// The arguments of the agent.
     ///
-    /// `--supervised` makes the agent serve only the listening socket the Gate hands it, so no
-    /// other socket (SSH, extra, browser) is ever created. The rest closes ways around the Gate:
+    /// `--supervised` makes the agent serve only the listening sockets the Gate hands it (the
+    /// standard one and, with the ssh Socket, a named ssh one), so no other socket (SSH, extra,
+    /// browser) is ever created. The rest closes ways around the Gate:
     /// no loopback pinentry (it would let a client unlock a key without the pinentry), no
     /// smartcard daemon, and no changing the display from a client. The agent's periodic check
     /// that it can connect to its own socket would connect to the Gate's public socket (the
@@ -160,8 +165,13 @@ impl GateConfig {
             env.push(("XAUTHORITY".into(), xauthority.clone()));
         }
         // No `LISTEN_PID`: the agent warns and carries on without it.
-        env.push(("LISTEN_FDS".into(), "1".into()));
-        env.push(("LISTEN_FDNAMES".into(), "std".into()));
+        let (count, names) = if self.ssh_socket {
+            ("2", "std:ssh")
+        } else {
+            ("1", "std")
+        };
+        env.push(("LISTEN_FDS".into(), count.into()));
+        env.push(("LISTEN_FDNAMES".into(), names.into()));
         env
     }
 
@@ -195,6 +205,9 @@ impl GateConfig {
         }
         if self.browser_socket {
             kinds.push(SocketKind::Browser);
+        }
+        if self.ssh_socket {
+            kinds.push(SocketKind::Ssh);
         }
         kinds
     }

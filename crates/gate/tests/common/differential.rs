@@ -2,7 +2,8 @@
 //! reference) and against the Gate, and the rules that compare what each answered.
 //!
 //! The harness is generic over the Socket. A [`Wire`] speaks one Socket's protocol (Assuan for the
-//! extra and browser Sockets, [`AssuanWire`]; the ssh-agent protocol for the ssh Socket) and turns
+//! extra and browser Sockets, [`AssuanWire`]; the ssh-agent protocol for the ssh Socket,
+//! [`SshWire`]) and turns
 //! an answer into a [`Reply`]. Everything else is shared: the reference agent
 //! ([`ReferenceAgent`]), the Gate over a copy of its home ([`Fixture`]), the comparison
 //! ([`compare`]), the deviation list ([`Deviation`]) and the rows kept for the results matrix
@@ -26,7 +27,9 @@
 
 use std::fmt;
 use std::fs;
+use std::io::{Read, Write};
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -450,6 +453,201 @@ impl Reply for AssuanReply {
     }
 }
 
+/// One request on the ssh Socket.
+#[derive(Clone, PartialEq, Eq)]
+pub enum SshRequest {
+    /// A frame that carries this payload (the type byte and the message): the wire adds the length.
+    Frame(Vec<u8>),
+    /// These bytes exactly as given, then the end of the stream: a frame that lies about its
+    /// length, or is cut short.
+    Cut(Vec<u8>),
+}
+
+impl SshRequest {
+    /// A frame of one message type with nothing after it.
+    pub fn of_type(kind: u8) -> Self {
+        Self::Frame(vec![kind])
+    }
+
+    /// A frame of one message type and a body.
+    pub fn with_body(kind: u8, body: &[u8]) -> Self {
+        let mut payload = vec![kind];
+        payload.extend_from_slice(body);
+        Self::Frame(payload)
+    }
+
+    /// The bytes on the wire.
+    pub fn bytes(&self) -> Vec<u8> {
+        match self {
+            Self::Frame(payload) => {
+                let mut out = u32::try_from(payload.len()).unwrap().to_be_bytes().to_vec();
+                out.extend_from_slice(payload);
+                out
+            }
+            Self::Cut(bytes) => bytes.clone(),
+        }
+    }
+}
+
+impl fmt::Debug for SshRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Frame(payload) => match payload.first() {
+                Some(kind) => write!(f, "frame of type {kind}, {} bytes", payload.len()),
+                None => f.write_str("empty frame"),
+            },
+            Self::Cut(bytes) => write!(f, "{} bytes, then the end of the stream", bytes.len()),
+        }
+    }
+}
+
+/// What the ssh Socket answered.
+#[derive(Clone, PartialEq, Eq)]
+pub enum SshReply {
+    /// One whole frame: the type byte and the message.
+    Frame(Vec<u8>),
+    /// The connection ended without a frame.
+    Closed,
+    /// Nothing came before the deadline.
+    Silent,
+}
+
+impl SshReply {
+    /// The message type of a frame.
+    pub fn kind(&self) -> Option<u8> {
+        match self {
+            Self::Frame(payload) => payload.first().copied(),
+            Self::Closed | Self::Silent => None,
+        }
+    }
+
+    /// True for the one-byte `SSH_AGENT_FAILURE`.
+    pub fn is_failure(&self) -> bool {
+        *self == Self::Frame(vec![SSH_AGENT_FAILURE])
+    }
+}
+
+impl fmt::Debug for SshReply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.summary())
+    }
+}
+
+pub const SSH_AGENT_FAILURE: u8 = 5;
+pub const SSH_AGENT_SUCCESS: u8 = 6;
+pub const SSH_REQUEST_IDENTITIES: u8 = 11;
+pub const SSH_IDENTITIES_ANSWER: u8 = 12;
+
+impl Reply for SshReply {
+    fn class(&self) -> Class {
+        match self {
+            Self::Frame(payload) if payload.first() == Some(&SSH_AGENT_FAILURE) => {
+                Class::Refused("failure".to_owned())
+            }
+            Self::Frame(_) => Class::Allowed,
+            Self::Closed => Class::Refused("closed".to_owned()),
+            Self::Silent => Class::Refused("silent".to_owned()),
+        }
+    }
+
+    fn data(&self) -> Vec<Vec<u8>> {
+        match self {
+            Self::Frame(payload) => vec![payload.clone()],
+            Self::Closed | Self::Silent => Vec::new(),
+        }
+    }
+
+    fn summary(&self) -> String {
+        match self {
+            Self::Frame(payload) => match payload.first() {
+                Some(&SSH_AGENT_FAILURE) => "FAILURE".to_owned(),
+                Some(&SSH_AGENT_SUCCESS) => "SUCCESS".to_owned(),
+                Some(&SSH_IDENTITIES_ANSWER) => {
+                    let keys = payload
+                        .get(1..5)
+                        .map_or(0, |n| u32::from_be_bytes(n.try_into().unwrap()));
+                    format!("IDENTITIES_ANSWER ({keys} keys)")
+                }
+                Some(kind) => format!("type {kind} ({} bytes)", payload.len()),
+                None => "empty frame".to_owned(),
+            },
+            Self::Closed => "connection closed".to_owned(),
+            Self::Silent => "no answer".to_owned(),
+        }
+    }
+}
+
+/// The ssh-agent protocol on the ssh Socket. There is no greeting.
+pub struct SshWire {
+    stream: UnixStream,
+}
+
+impl SshWire {
+    /// How long an answer may take. Both sides answer at once; a missing answer is `Silent`.
+    const DEADLINE: Duration = Duration::from_secs(5);
+
+    fn read_reply(&mut self) -> SshReply {
+        let mut header = [0u8; 4];
+        match self.read_all(&mut header) {
+            Ok(true) => {}
+            Ok(false) => return SshReply::Closed,
+            Err(reply) => return reply,
+        }
+        let length = u32::from_be_bytes(header) as usize;
+        assert!(length <= 1 << 20, "an answer of {length} bytes");
+        let mut payload = vec![0u8; length];
+        match self.read_all(&mut payload) {
+            Ok(true) => SshReply::Frame(payload),
+            Ok(false) => SshReply::Closed,
+            Err(reply) => reply,
+        }
+    }
+
+    /// Fills `buf`. `Ok(false)` when the stream ended first; `Err` carries the reply to give when
+    /// nothing came in time.
+    fn read_all(&mut self, buf: &mut [u8]) -> Result<bool, SshReply> {
+        let mut filled = 0;
+        while filled < buf.len() {
+            match self.stream.read(&mut buf[filled..]) {
+                Ok(0) => return Ok(false),
+                Ok(n) => filled += n,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Err(SshReply::Silent);
+                }
+                // A reset: the peer closed with unread bytes.
+                Err(_) => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl Wire for SshWire {
+    type Request = SshRequest;
+    type Reply = SshReply;
+
+    fn connect(path: &Path) -> Self {
+        let stream = UnixStream::connect(path).unwrap();
+        stream.set_read_timeout(Some(Self::DEADLINE)).unwrap();
+        Self { stream }
+    }
+
+    fn exchange(&mut self, request: &SshRequest) -> SshReply {
+        // A side that closes in the middle of a large request makes the write fail; the answer
+        // is what the test is after.
+        let _ = self.stream.write_all(&request.bytes());
+        if matches!(request, SshRequest::Cut(_)) {
+            let _ = self.stream.shutdown(std::net::Shutdown::Write);
+        }
+        self.read_reply()
+    }
+}
+
 /// A stock `gpg-agent` in a throwaway home that holds a copy of the keys of another home.
 ///
 /// It listens on every standard Socket, the ssh one included, as a user's agent would.
@@ -474,7 +672,12 @@ impl ReferenceAgent {
         let dir = TempDir::new("ref");
         let home = dir.path().join("home");
         fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
-        for name in ["private-keys-v1.d", "pubring.kbx", "trustdb.gpg"] {
+        for name in [
+            "private-keys-v1.d",
+            "pubring.kbx",
+            "trustdb.gpg",
+            "sshcontrol",
+        ] {
             let from = keys_from.home.join(name);
             if from.exists() {
                 let out = Command::new("cp")
@@ -546,6 +749,11 @@ impl ReferenceAgent {
             .collect()
     }
 
+    /// Lists `grip` as an ssh key (`sshcontrol`). The agent reads the file on each request.
+    pub fn list_for_ssh(&self, grip: &str) {
+        fs::write(self.home.join("sshcontrol"), format!("{grip}\n")).unwrap();
+    }
+
     /// The keygrips of the secret key: the signing key first, then the encryption subkey.
     pub fn keygrips(&self) -> Vec<String> {
         let out = Command::new("gpg")
@@ -609,7 +817,10 @@ impl Fixture {
                 SocketKind::Extra => config.extra_socket = true,
                 SocketKind::Browser => config.browser_socket = true,
                 SocketKind::Ssh => {
-                    panic!("the Gate does not offer the {} Socket yet", kind.as_str())
+                    config.ssh_socket = true;
+                    // The signing key is an ssh key, on both sides; the encryption subkey is not.
+                    reference.list_for_ssh(&grips[0]);
+                    fs::write(home.home.join("sshcontrol"), format!("{}\n", grips[0])).unwrap();
                 }
             }
         }

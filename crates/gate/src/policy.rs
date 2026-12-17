@@ -34,6 +34,24 @@ pub enum Verdict {
     DenyWith(ErrorCode, &'static str),
 }
 
+/// A request on the ssh Socket, as the peer sent it: one whole frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SshRequest<'a> {
+    /// The message type, the first byte of the frame.
+    pub kind: u8,
+    /// The rest of the frame.
+    pub body: &'a [u8],
+}
+
+/// What the relay does with an ssh request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SshVerdict {
+    /// Send the frame, unchanged, to the agent and relay its reply.
+    Forward,
+    /// Answer `SSH_AGENT_FAILURE` to the peer and do not send anything to the agent.
+    Failure,
+}
+
 /// What the operating system says about the process on the other end of a socket
 /// (`SO_PEERCRED`). The process cannot lie about it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +77,9 @@ pub struct Peer {
 pub trait Policy: Send + Sync {
     /// Called once for each accepted connection.
     fn open_session(&self, peer: &Peer) -> Box<dyn SessionPolicy>;
+
+    /// Called once for each connection accepted on the ssh Socket.
+    fn open_ssh_session(&self, peer: &Peer) -> Box<dyn SshSessionPolicy>;
 
     /// Called once, when the agent runs and before the first connection. `agent` reaches the
     /// agent for the Gate's own questions.
@@ -88,6 +109,13 @@ pub trait SessionPolicy: Send {
     fn completed(&mut self, _command: &Command<'_>, _outcome: Outcome) {}
 }
 
+/// The policy's view of one connection on the ssh Socket.
+pub trait SshSessionPolicy: Send {
+    /// Decides what happens to `request`. Called in the order the peer sent them, and only for
+    /// whole frames that have a type.
+    fn check(&mut self, request: &SshRequest<'_>) -> SshVerdict;
+}
+
 /// Forwards every command. Only for tests of the relay: it ships with no policy at all.
 #[cfg(any(test, feature = "unisolated-agent"))]
 #[doc(hidden)]
@@ -98,6 +126,17 @@ pub struct AllowAll;
 impl Policy for AllowAll {
     fn open_session(&self, _peer: &Peer) -> Box<dyn SessionPolicy> {
         Box::new(Self)
+    }
+
+    fn open_ssh_session(&self, _peer: &Peer) -> Box<dyn SshSessionPolicy> {
+        Box::new(Self)
+    }
+}
+
+#[cfg(any(test, feature = "unisolated-agent"))]
+impl SshSessionPolicy for AllowAll {
+    fn check(&mut self, _request: &SshRequest<'_>) -> SshVerdict {
+        SshVerdict::Forward
     }
 }
 

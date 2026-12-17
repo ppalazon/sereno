@@ -4,16 +4,19 @@
 //! relays every Assuan session to a private `gpg-agent` that it started itself in a private
 //! user and mount namespace. It can offer more [`SocketKind`]s next to it: the extra socket
 //! ([`GateConfig::extra_socket`]) answers like the agent's restricted mode, from a table of the
-//! Gate's own, and reaches the same agent socket.
+//! Gate's own, and reaches the same agent socket. The ssh socket ([`GateConfig::ssh_socket`])
+//! speaks the ssh-agent protocol and reaches an ssh socket the agent gets for it alone.
 //!
 //! # Why clients cannot reach the agent
 //!
 //! The agent is started with `--supervised` and gets one listening socket, created inside its
 //! own mount namespace on a private `tmpfs`. No path in the host's file system leads to it. The
 //! Gate, outside the namespace, holds a descriptor of that directory and connects through
-//! `/proc/self/fd`. `--supervised` also means the agent serves nothing but that socket, so the
-//! agent's own SSH, browser and extra sockets do not exist at all: one passphrase cache, one
-//! Access PIN record and one Lockout cover every Socket the Gate offers.
+//! `/proc/self/fd`. `--supervised` also means the agent serves nothing but the sockets the Gate
+//! hands it: the standard one and, with the ssh Socket, a named ssh one (`LISTEN_FDNAMES` is
+//! `std:ssh`) in that same private directory. The agent's own browser and extra sockets do not
+//! exist at all, and its ssh socket only when the Gate offers the ssh Socket: one passphrase
+//! cache, one Access PIN record and one Lockout cover every Socket the Gate offers.
 //!
 //! # Extending the relay
 //!
@@ -42,6 +45,7 @@ mod prompter;
 mod relay;
 mod requester;
 mod sessions;
+mod ssh;
 mod sync;
 mod sys;
 pub mod verification_phrase;
@@ -63,7 +67,10 @@ pub use notify::{NoNotifier, Notification, Notifier, NotifySend, escape_markup};
 #[cfg(any(test, feature = "unisolated-agent"))]
 #[doc(hidden)]
 pub use policy::AllowAll;
-pub use policy::{Command, Peer, PeerCred, Policy, SessionPolicy, Verdict};
+pub use policy::{
+    Command, Peer, PeerCred, Policy, SessionPolicy, SshRequest, SshSessionPolicy, SshVerdict,
+    Verdict,
+};
 pub use prompter::HelperPrompter;
 pub use requester::{Executable, ProcFs, ProcessInfo, Requester, RequesterId};
 pub use sereno_control::{Keygrip, PinVerdict, SocketKind};
