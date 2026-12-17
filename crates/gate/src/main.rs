@@ -29,6 +29,8 @@ and each is created at the path gpgconf reports for the GnuPG home. The Gate ref
 another process listens on an enabled path, and removes a stale socket file.\n\
   --enable-extra-socket       offer the extra socket (agent-extra-socket) for a remote gpg, with the\n\
                               restrictions of the agent's restricted mode\n\
+  --enable-browser-socket     offer the browser socket (agent-browser-socket) for a tool that opens it\n\
+                              directly, with the same restrictions as the extra socket\n\
 \n\
 Audit: every decision (key use allowed or denied, blocked command, Lockout, paste into the\n\
 passphrase dialog) is written to the systemd journal of the user, without secrets.\n\
@@ -107,6 +109,10 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options>, S
         }
         if name == "--enable-extra-socket" && inline.is_none() {
             config.extra_socket = true;
+            continue;
+        }
+        if name == "--enable-browser-socket" && inline.is_none() {
+            config.browser_socket = true;
             continue;
         }
         if !matches!(

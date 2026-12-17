@@ -53,6 +53,9 @@ pub struct GateConfig {
     /// Offer the extra Socket (`--enable-extra-socket`) at the `agent-extra-socket` path of the
     /// home.
     pub extra_socket: bool,
+    /// Offer the browser Socket (`--enable-browser-socket`) at the `agent-browser-socket` path of
+    /// the home.
+    pub browser_socket: bool,
 }
 
 impl Default for GateConfig {
@@ -67,6 +70,7 @@ impl Default for GateConfig {
             dialog_timeout: sereno_control::DEFAULT_DIALOG_TIMEOUT,
             display: DisplayEnv::from_process_env(),
             extra_socket: false,
+            browser_socket: false,
         }
     }
 }
@@ -188,6 +192,9 @@ impl GateConfig {
         let mut kinds = Vec::new();
         if self.extra_socket {
             kinds.push(SocketKind::Extra);
+        }
+        if self.browser_socket {
+            kinds.push(SocketKind::Browser);
         }
         kinds
     }

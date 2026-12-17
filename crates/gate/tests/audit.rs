@@ -174,6 +174,25 @@ fn an_entry_says_who_what_and_which_key() {
 }
 
 #[test]
+fn an_entry_names_the_browser_socket() {
+    let journald = FakeJournald::start();
+    journald.journal().record(&AuditEvent::Denied {
+        requester: "tool (pid 7)".to_owned(),
+        socket: SocketKind::Browser,
+        operation: GatedOperation::Sign,
+        keygrip: Some(grip()),
+        code: forbidden(),
+        reason: None,
+    });
+    let entry = journald.entry();
+    assert_eq!(entry["SERENO_SOCKET"], "browser");
+    assert!(
+        entry["MESSAGE"].contains("on the browser socket"),
+        "{entry:?}"
+    );
+}
+
+#[test]
 fn text_chosen_by_a_process_cannot_forge_a_field_or_an_entry() {
     let journald = FakeJournald::start();
     let journal = journald.journal();

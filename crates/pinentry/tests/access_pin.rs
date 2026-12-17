@@ -102,6 +102,8 @@ struct Env {
     gate_socket: PathBuf,
     /// The extra Socket, when the Gate was started with it.
     extra_socket: Option<PathBuf>,
+    /// The browser Socket, when the Gate was started with it.
+    browser_socket: Option<PathBuf>,
     runtime_dir: PathBuf,
     pinentry_script: PathBuf,
     helper_script: PathBuf,
@@ -205,6 +207,19 @@ impl Env {
         Self::start_configured(PASSPHRASE, |config| config.extra_socket = true)
     }
 
+    /// A Gate that offers the browser Socket too.
+    fn start_with_browser() -> Self {
+        Self::start_configured(PASSPHRASE, |config| config.browser_socket = true)
+    }
+
+    /// A Gate that offers the extra and the browser Socket too.
+    fn start_with_extra_and_browser() -> Self {
+        Self::start_configured(PASSPHRASE, |config| {
+            config.extra_socket = true;
+            config.browser_socket = true;
+        })
+    }
+
     /// The path of `socket`, which the Gate must offer.
     fn socket(&self, socket: SocketKind) -> &Path {
         match socket {
@@ -213,7 +228,11 @@ impl Env {
                 .extra_socket
                 .as_deref()
                 .expect("the extra Socket is on"),
-            SocketKind::Browser | SocketKind::Ssh => panic!("the Gate does not offer that Socket"),
+            SocketKind::Browser => self
+                .browser_socket
+                .as_deref()
+                .expect("the browser Socket is on"),
+            SocketKind::Ssh => panic!("the Gate does not offer that Socket"),
         }
     }
 
@@ -316,18 +335,21 @@ impl Env {
                 tx.send(Ok((
                     gate.public_socket().to_path_buf(),
                     gate.socket_path(SocketKind::Extra).map(Path::to_path_buf),
+                    gate.socket_path(SocketKind::Browser).map(Path::to_path_buf),
                     gate.runtime_dir().to_path_buf(),
                 )))
                 .unwrap();
                 gate.serve(&stop)
             }
         });
-        let (gate_socket, extra_socket, runtime_dir) = rx.recv().unwrap().expect("the Gate starts");
+        let (gate_socket, extra_socket, browser_socket, runtime_dir) =
+            rx.recv().unwrap().expect("the Gate starts");
         Self {
             dir,
             xvfb,
             gate_socket,
             extra_socket,
+            browser_socket,
             runtime_dir,
             pinentry_script,
             helper_script,
@@ -1404,6 +1426,148 @@ fn the_dialog_names_the_extra_socket_and_the_agents_remote_site_note_is_absent()
     let dialogs = env.dialogs("sereno-pinentry");
     assert_eq!(dialogs.len(), 1, "{dialogs:?}");
     assert!(dialogs[0].contains(EXTRA_SOCKET_LINE), "{dialogs:?}");
+    assert!(
+        !dialogs[0].contains("Request from a remote site"),
+        "{dialogs:?}"
+    );
+}
+
+// The browser Socket: the same Access PIN rules, with the Socket named as a web browser.
+
+const BROWSER_SOCKET_LINE: &str = "Socket: browser socket (a web browser)";
+
+#[test]
+fn a_session_on_the_browser_socket_grants_nothing_on_the_extra_or_the_openpgp_socket() {
+    let env = Env::start_with_extra_and_browser();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    env.helper_says(&["secret 1234", "secret 1234"]);
+
+    // One process, so one Requester. The unlock on the browser Socket gives it a session there
+    // only: each of the other two asks for the PIN, and the browser session holds throughout.
+    let results = env.client_through(
+        &[
+            SocketKind::Browser,
+            SocketKind::Extra,
+            SocketKind::OpenPgp,
+            SocketKind::Browser,
+        ],
+        Via::Direct,
+        Operation::Sign,
+        &[&k1, &k1, &k1, &k1],
+    );
+    assert_eq!(results, ["OK"; 4]);
+    let dialogs = env.dialogs("sereno-pinentry");
+    assert_eq!(dialogs.len(), 1, "{dialogs:?}");
+    assert!(dialogs[0].contains(BROWSER_SOCKET_LINE), "{dialogs:?}");
+    let prompts = env.dialogs("sereno-pin-prompt");
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    assert!(prompts[0].contains(EXTRA_SOCKET_LINE), "{prompts:?}");
+    assert!(
+        prompts[1].contains("Socket: OpenPGP socket (a program on this machine)"),
+        "{prompts:?}"
+    );
+}
+
+#[test]
+fn a_session_on_the_extra_or_openpgp_socket_grants_nothing_on_the_browser_socket() {
+    let env = Env::start_with_extra_and_browser();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    env.helper_says(&["secret 1234", "secret 1234"]);
+
+    let results = env.client_through(
+        &[
+            SocketKind::OpenPgp,
+            SocketKind::Extra,
+            SocketKind::Browser,
+            SocketKind::Browser,
+        ],
+        Via::Direct,
+        Operation::Sign,
+        &[&k1, &k1, &k1, &k1],
+    );
+    assert_eq!(results, ["OK"; 4]);
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 1);
+    let prompts = env.dialogs("sereno-pin-prompt");
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    assert!(prompts[0].contains(EXTRA_SOCKET_LINE), "{prompts:?}");
+    assert!(prompts[1].contains(BROWSER_SOCKET_LINE), "{prompts:?}");
+}
+
+#[test]
+fn a_cached_key_cannot_be_used_through_the_browser_socket_without_the_pin() {
+    let env = Env::start_with_browser();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+
+    // Another program on the browser Socket: the agent still holds the key, the Gate holds the
+    // PIN. Nobody enters it: nothing is signed, and the agent was not asked to unlock anything.
+    env.helper_says(&["cancel"]);
+    let reply = env.sign_on(SocketKind::Browser, Via::Direct, &k1);
+    assert!(reply.starts_with(CANCELLED), "{reply}");
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 1);
+    let prompts = env.dialogs("sereno-pin-prompt");
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert!(prompts[0].contains(BROWSER_SOCKET_LINE), "{prompts:?}");
+}
+
+#[test]
+fn three_wrong_pins_on_the_browser_socket_are_a_lockout_for_every_socket() {
+    let env = Env::start_with_browser();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+
+    env.helper_says(&["secret 9999", "secret 8888", "secret 7777", "secret 1234"]);
+    assert_eq!(
+        env.sign_on(SocketKind::Browser, Via::Direct, &k1),
+        LOCKED_OUT
+    );
+    // The cache is flushed for everybody: the OpenPGP socket needs the passphrase again.
+    assert_eq!(env.access.cache_time_left(&grip(&k1)), None);
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 5678")]);
+    assert_eq!(env.sign(Via::Direct, &k1), "OK");
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 2);
+}
+
+#[test]
+fn a_lockout_on_the_openpgp_socket_stops_use_on_the_browser_socket() {
+    let env = Env::start_with_browser();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    env.helper_says(&["secret 1234"]);
+    // One program holds a session on both Sockets.
+    let results = env.client_through(
+        &[SocketKind::OpenPgp, SocketKind::Browser],
+        Via::Direct,
+        Operation::Sign,
+        &[&k1, &k1],
+    );
+    assert_eq!(results, ["OK", "OK"]);
+
+    // Another program wastes three PINs on the OpenPGP socket.
+    env.helper_says(&["secret 9999", "secret 8888", "secret 7777"]);
+    assert_eq!(env.sign(Via::Direct, &k1), LOCKED_OUT);
+    // Neither the old PIN nor an old session works on the browser Socket: the passphrase comes
+    // first, and the new PIN is the one that counts.
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 5678")]);
+    assert_eq!(env.sign_on(SocketKind::Browser, Via::Direct, &k1), "OK");
+    let dialogs = env.dialogs("sereno-pinentry");
+    assert_eq!(dialogs.len(), 2, "{dialogs:?}");
+    assert!(dialogs[1].contains(BROWSER_SOCKET_LINE), "{dialogs:?}");
+}
+
+#[test]
+fn the_dialog_names_the_browser_socket_and_the_agents_browser_note_is_absent() {
+    let env = Env::start_with_browser();
+    let k1 = env.keys[0].primary.clone();
+    env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
+    assert_eq!(env.sign_on(SocketKind::Browser, Via::Direct, &k1), "OK");
+    let dialogs = env.dialogs("sereno-pinentry");
+    assert_eq!(dialogs.len(), 1, "{dialogs:?}");
+    assert!(dialogs[0].contains(BROWSER_SOCKET_LINE), "{dialogs:?}");
     assert!(
         !dialogs[0].contains("Request from a remote site"),
         "{dialogs:?}"

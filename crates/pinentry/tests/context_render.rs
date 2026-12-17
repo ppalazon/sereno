@@ -36,7 +36,7 @@ fn gate_context_is_visible_in_both_real_dialog_layouts_without_text_spoofing() {
         let form = sereno_pinentry::context_form(Form::secrets(fields), &context);
         assert_eq!(form.info[0].text, "git ← bash ← kitty");
         for text in [
-            "Socket: browser socket (a web page)",
+            "Socket: browser socket (a web browser)",
             "Operation: decrypt",
             "User ID: Alice <alice@example.org>",
             "Fingerprint: 0123456789ABCDEF0123456789ABCDEF01234567",

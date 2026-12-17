@@ -9,6 +9,7 @@
 )]
 
 pub mod differential;
+pub mod restricted;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -251,7 +252,7 @@ impl RunningGate {
                         return Ok(());
                     }
                 };
-                let sockets = [SocketKind::Extra]
+                let sockets = [SocketKind::Extra, SocketKind::Browser]
                     .into_iter()
                     .filter_map(|kind| Some((kind, gate.socket_path(kind)?.to_path_buf())))
                     .collect::<Vec<_>>();

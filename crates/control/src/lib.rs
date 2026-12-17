@@ -192,7 +192,7 @@ pub enum SocketKind {
     OpenPgp,
     /// The extra socket, offered for a remote site.
     Extra,
-    /// The browser socket, offered for a web page.
+    /// The browser socket, offered for a web browser.
     Browser,
     /// The ssh socket, offered for an ssh client or a forwarded agent.
     Ssh,
@@ -224,7 +224,7 @@ impl SocketKind {
         match self {
             Self::OpenPgp => "OpenPGP socket (a program on this machine)",
             Self::Extra => "extra socket (a remote site)",
-            Self::Browser => "browser socket (a web page)",
+            Self::Browser => "browser socket (a web browser)",
             Self::Ssh => "ssh socket (an ssh client or a forwarded agent)",
         }
     }

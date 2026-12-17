@@ -607,7 +607,8 @@ impl Fixture {
             match kind {
                 SocketKind::OpenPgp => {}
                 SocketKind::Extra => config.extra_socket = true,
-                SocketKind::Browser | SocketKind::Ssh => {
+                SocketKind::Browser => config.browser_socket = true,
+                SocketKind::Ssh => {
                     panic!("the Gate does not offer the {} Socket yet", kind.as_str())
                 }
             }
