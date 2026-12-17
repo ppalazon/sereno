@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used)]
-use sp_control::DialogContext;
+use sereno_control::DialogContext;
 #[test]
 fn context_roundtrip_bounds_and_removes_spoofing_characters() {
     let context = DialogContext {

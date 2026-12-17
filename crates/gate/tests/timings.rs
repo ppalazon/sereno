@@ -13,7 +13,7 @@ use std::fs;
 use std::time::Duration;
 
 use common::{Launcher, RunningGate, TestHome};
-use sp_gate::{Error, SessionTimings};
+use sereno_gate::{Error, SessionTimings};
 
 fn agent_arguments(pid: u32) -> Vec<String> {
     let raw = fs::read(format!("/proc/{pid}/cmdline")).unwrap();
@@ -64,7 +64,7 @@ fn the_default_cache_lifetime_is_eight_hours() {
 
 #[test]
 fn a_configuration_that_cannot_be_kept_stops_the_gate_before_the_agent_starts() {
-    type ConfigChange = fn(&mut sp_gate::GateConfig);
+    type ConfigChange = fn(&mut sereno_gate::GateConfig);
     let bad: &[(&str, ConfigChange)] = &[
         ("zero cache lifetime", |c| c.cache_ttl = Duration::ZERO),
         ("zero idle time", |c| {

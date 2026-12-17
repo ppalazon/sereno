@@ -4,9 +4,11 @@
     clippy::panic,
     clippy::indexing_slicing
 )]
-use sp_control::DialogContext;
-use sp_dialog::testing::{Xvfb, clear_padding, reference_picture};
-use sp_dialog::{DialogConfig, Field, Form, InfoKind, PromptError, PromptProvider, X11Provider};
+use sereno_control::DialogContext;
+use sereno_dialog::testing::{Xvfb, clear_padding, reference_picture};
+use sereno_dialog::{
+    DialogConfig, Field, Form, InfoKind, PromptError, PromptProvider, X11Provider,
+};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -29,7 +31,7 @@ fn gate_context_is_visible_in_both_real_dialog_layouts_without_text_spoofing() {
         ],
     ] {
         let count = fields.len();
-        let form = sp_pinentry::context_form(Form::secrets(fields), &context);
+        let form = sereno_pinentry::context_form(Form::secrets(fields), &context);
         assert_eq!(form.info[0].text, "git ← bash ← kitty");
         for text in [
             "Operation: decrypt",
@@ -57,9 +59,7 @@ fn gate_context_is_visible_in_both_real_dialog_layouts_without_text_spoofing() {
         };
         let thread = std::thread::spawn(move || X11Provider::new(config).ask(&form));
         let x = xvfb.connect();
-        let window = x
-            .find_window("Secure Pinentry", Duration::from_secs(5))
-            .unwrap();
+        let window = x.find_window("Sereno", Duration::from_secs(5)).unwrap();
         assert!(x.wait_until_keyboard_is_grabbed(Duration::from_secs(5)));
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {

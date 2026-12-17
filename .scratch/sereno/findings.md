@@ -1,6 +1,6 @@
 # Findings: GnuPG 2.4.9 and host assumptions (ticket 01)
 
-Host: gpg/gpg-agent 2.4.9, libgcrypt 1.12.5, Linux 7.3.7, Yama `ptrace_scope=1`, Xvfb 21.1, KeePassXC 2.8.0. Agent source read at tag `gnupg-2.4.9` (`agent/command.c`, `findkey.c`, `call-pinentry.c`, `cache.c`, `gpg-agent.c`, `common/asshelp.c`, `common/session-env.c`). Every behaviour below was also run against the real agent with a throwaway `GNUPGHOME`, a passphrase-protected RSA key plus encryption subkey, and a logging pinentry. Test scripts are in `/tmp/sp-notes/evidence-01/` (not in the repo).
+Host: gpg/gpg-agent 2.4.9, libgcrypt 1.12.5, Linux 7.3.7, Yama `ptrace_scope=1`, Xvfb 21.1, KeePassXC 2.8.0. Agent source read at tag `gnupg-2.4.9` (`agent/command.c`, `findkey.c`, `call-pinentry.c`, `cache.c`, `gpg-agent.c`, `common/asshelp.c`, `common/session-env.c`). Every behaviour below was also run against the real agent with a throwaway `GNUPGHOME`, a passphrase-protected RSA key plus encryption subkey, and a logging pinentry. Test scripts are in `/tmp/sereno-notes/evidence-01/` (not in the repo).
 
 Notation: `C>` is client to agent, `A>` is agent to client.
 
@@ -196,4 +196,4 @@ Grab holder (`XGrabKeyboard` + `XGrabPointer`, `owner_events=False`) versus othe
 - Ticket 05 (pinentry): must answer `CLEARPASSPHRASE`, ignore `OPTION no-grab` and `--display`, accept every option above, implement `GETINFO pid|flavor|version|ttyinfo` (`ttyinfo` reply format `D - - -`). The pinentry's operation (sign/decrypt) is not in any agent message; the Gate must supply it keyed by keygrip and PINENTRY_LAUNCHED PID.
 - Ticket 06/07: agent `gpg-agent.conf`: `pinentry-program`, `extra-socket none`, `browser-socket none`, `disable-scdaemon`, `no-allow-loopback-pinentry`, `keep-display`, `default-cache-ttl`, `max-cache-ttl`. Start the agent with a minimal environment (it passes its env to the pinentry). Test harness hosts cannot create user namespaces; see the loud-skip rule in the ticket instructions.
 - Silent reuse rule for ticket 07: a key with no PIN of its own is covered by the active PIN of the most recent unlock; if `KEYINFO` says a key is cached but the Gate holds no PIN for it, flush that key (`CLEAR_PASSPHRASE`) and require a new unlock.
-- Evidence tools: `pinentry-log.py` (file-driven logging pinentry, passphrase from `/tmp/sp-v01/pass.txt`), `proxy.py` / `proxy3.py` (logging and filtering Assuan proxies), `ptrace/t2.c`, `x11/{g,g2,g3,o,r,s}.c`.
+- Evidence tools: `pinentry-log.py` (file-driven logging pinentry, passphrase from `/tmp/sereno-v01/pass.txt`), `proxy.py` / `proxy3.py` (logging and filtering Assuan proxies), `ptrace/t2.c`, `x11/{g,g2,g3,o,r,s}.c`.

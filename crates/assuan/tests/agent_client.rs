@@ -15,7 +15,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 
-use sp_assuan::{
+use sereno_assuan::{
     AgentClient, Code, Error, ErrorCode, Line, LineReader, LineWriter, Outcome, Source,
 };
 
@@ -56,7 +56,7 @@ fn fake_agent(
 fn unique_dir(tag: &str) -> PathBuf {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "sp-assuan-{tag}-{}-{}",
+        "sereno-assuan-{tag}-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));

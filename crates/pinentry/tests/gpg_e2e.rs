@@ -1,4 +1,4 @@
-//! End to end: real `gpg` and `gpg-agent` 2.4 behind the Gate, the real `sp-pinentry` binary and
+//! End to end: real `gpg` and `gpg-agent` 2.4 behind the Gate, the real `sereno-pinentry` binary and
 //! a real dialog on a private X server. The test types into the dialog with `XTest`, as a user
 //! would.
 //!
@@ -6,7 +6,7 @@
 //!
 //! - in process, with the agent started without namespaces (the Gate's test launcher), which works
 //!   on any host and covers the PIN rules, the pinentry and the dialogs;
-//! - through the real `sp-gate` program, which needs unprivileged user namespaces and its sibling
+//! - through the real `sereno-gate` program, which needs unprivileged user namespaces and its sibling
 //!   binaries built. A host without them prints a `SKIPPED:` line, so a green run never hides what
 //!   was not verified.
 #![allow(
@@ -28,16 +28,16 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use sp_dialog::testing::{X, Xvfb};
-use sp_gate::{
+use sereno_dialog::testing::{X, Xvfb};
+use sereno_gate::{
     AccessConfig, AccessControl, CommandPolicy, DisplayEnv, Error, Gate, GateConfig,
     HelperPrompter, SystemClock, UnisolatedLauncher,
 };
 
-const PINENTRY: &str = env!("CARGO_BIN_EXE_sp-pinentry");
-const PIN_PROMPT: &str = env!("CARGO_BIN_EXE_sp-pin-prompt");
+const PINENTRY: &str = env!("CARGO_BIN_EXE_sereno-pinentry");
+const PIN_PROMPT: &str = env!("CARGO_BIN_EXE_sereno-pin-prompt");
 const ACCESS_PIN: &str = "2468";
-const TITLE: &str = "Secure Pinentry";
+const TITLE: &str = "Sereno";
 const PASSPHRASE: &str = "correct horse battery staple";
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -47,7 +47,7 @@ impl TempDir {
     fn new() -> Self {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let path = std::env::temp_dir().join(format!(
-            "sp-e2e-{}-{}",
+            "sereno-e2e-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
@@ -76,7 +76,7 @@ enum Backend {
         stop: Arc<AtomicBool>,
         thread: Option<JoinHandle<Result<(), Error>>>,
     },
-    /// The real `sp-gate` program, its agent in namespaces. `journal` receives its audit entries.
+    /// The real `sereno-gate` program, its agent in namespaces. `journal` receives its audit entries.
     Program { child: Child, journal: UnixDatagram },
 }
 
@@ -140,24 +140,24 @@ impl Fixture {
         }
     }
 
-    /// The real `sp-gate` program with its flags, or `None` (after a `SKIPPED:` line) on a host
+    /// The real `sereno-gate` program with its flags, or `None` (after a `SKIPPED:` line) on a host
     /// that cannot run it.
     fn start_program(test: &str) -> Option<Self> {
         if !user_namespaces_available() {
             skipped(
                 test,
-                "this host refuses unprivileged user namespaces; the real sp-gate program is NOT verified",
+                "this host refuses unprivileged user namespaces; the real sereno-gate program is NOT verified",
             );
             return None;
         }
         let Some(gate) = Path::new(PINENTRY)
             .parent()
-            .map(|dir| dir.join("sp-gate"))
+            .map(|dir| dir.join("sereno-gate"))
             .filter(|path| path.is_file())
         else {
             skipped(
                 test,
-                "sp-gate is not built next to sp-pinentry (build the workspace); the real program is NOT verified",
+                "sereno-gate is not built next to sereno-pinentry (build the workspace); the real program is NOT verified",
             );
             return None;
         };
@@ -197,8 +197,14 @@ impl Fixture {
                 Backend::InProcess { .. } => None,
             };
             let log = fs::read_to_string(fixture.dir.path().join("gate.log")).unwrap_or_default();
-            assert!(exited.is_none(), "sp-gate exited early ({exited:?}): {log}");
-            assert!(Instant::now() < deadline, "sp-gate never listened: {log}");
+            assert!(
+                exited.is_none(),
+                "sereno-gate exited early ({exited:?}): {log}"
+            );
+            assert!(
+                Instant::now() < deadline,
+                "sereno-gate never listened: {log}"
+            );
             std::thread::sleep(Duration::from_millis(25));
         }
         Some(fixture)
@@ -701,7 +707,7 @@ fn lockout(fixture: &Fixture) {
     // The real program also wrote the Lockout to the journal.
     if matches!(fixture.backend, Backend::Program { .. }) {
         let entries = fixture.journal_entries();
-        assert!(entries.contains("SP_EVENT=lockout"), "{entries}");
+        assert!(entries.contains("SERENO_EVENT=lockout"), "{entries}");
     }
 }
 

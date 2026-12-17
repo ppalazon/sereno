@@ -29,8 +29,8 @@ use std::sync::Arc;
 
 use std::os::unix::net::UnixStream;
 
-use sp_assuan::{Code, ErrorCode, Outcome, Source};
-use sp_control::Keygrip;
+use sereno_assuan::{Code, ErrorCode, Outcome, Source};
+use sereno_control::Keygrip;
 
 use crate::agent::AgentLink;
 use crate::audit::{Audit, AuditEvent, Blocked, NoAudit};
@@ -355,8 +355,8 @@ impl SessionPolicy for CommandSession {
                 .iter()
                 .map(|&byte| if byte == b'+' { b' ' } else { byte })
                 .collect();
-            let decoded = sp_assuan::unescape_text(&escaped).unwrap_or_default();
-            self.description = sp_control::display_text(&String::from_utf8_lossy(&decoded));
+            let decoded = sereno_assuan::unescape_text(&escaped).unwrap_or_default();
+            self.description = sereno_control::display_text(&String::from_utf8_lossy(&decoded));
         }
         if matches!(class, Class::Forward) && matches!(command.name, "SIGKEY" | "SETKEY") {
             // The agent forgets the key as soon as it starts on a new selection.

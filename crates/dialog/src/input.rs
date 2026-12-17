@@ -3,7 +3,7 @@
 //! This is the only place that sees typed secrets. A field keeps its text in a locked buffer; the
 //! renderer gets only the number of characters.
 
-use sp_secmem::SecretBuf;
+use sereno_secmem::SecretBuf;
 
 use crate::form::{Field, Form, Mode, PromptError};
 use crate::paste::{Pasted, Refusal, pasteable};
@@ -215,7 +215,7 @@ impl Entry {
         let encoded = c.encode_utf8(&mut utf8);
         let pushed = field.value.append(encoded.as_bytes()).is_ok();
         // The temporary copy of the character is a secret too.
-        sp_secmem::wipe(&mut utf8);
+        sereno_secmem::wipe(&mut utf8);
         if pushed {
             field.chars += 1;
             Step::Redraw

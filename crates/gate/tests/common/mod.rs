@@ -20,8 +20,8 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use sp_gate::UnisolatedLauncher;
-use sp_gate::{AgentLauncher, AllowAll, Error, Gate, GateConfig, NamespaceLauncher, Policy};
+use sereno_gate::UnisolatedLauncher;
+use sereno_gate::{AgentLauncher, AllowAll, Error, Gate, GateConfig, NamespaceLauncher, Policy};
 
 /// A unique temporary directory, removed on drop.
 pub struct TempDir(PathBuf);

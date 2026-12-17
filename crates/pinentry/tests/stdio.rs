@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-const BIN: &str = env!("CARGO_BIN_EXE_sp-pinentry");
+const BIN: &str = env!("CARGO_BIN_EXE_sereno-pinentry");
 const CANCELED: &str = "ERR 83886179 Operation cancelled <Pinentry>";
 
 struct TempDir(PathBuf);
@@ -26,7 +26,7 @@ impl TempDir {
     fn new() -> Self {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let path = std::env::temp_dir().join(format!(
-            "sp-pin-{}-{}",
+            "sereno-pin-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
@@ -68,8 +68,8 @@ fn run_with(args: &[&str], env: &[(&str, &str)], script: Option<&str>, input: &[
         let path = dir.path().join("script");
         std::fs::write(&path, script).unwrap();
         command
-            .env("SP_PINENTRY_TEST_SCRIPT", &path)
-            .env("SP_PINENTRY_TEST_LOG", &log);
+            .env("SERENO_PINENTRY_TEST_SCRIPT", &path)
+            .env("SERENO_PINENTRY_TEST_LOG", &log);
     }
     let mut child = command
         .stdin(Stdio::piped())
@@ -145,7 +145,7 @@ BYE
     let lines = run.lines();
     assert_eq!(lines[0], "OK Pleased to meet you");
     assert!(lines[1..9].iter().all(|l| *l == "OK"), "{lines:?}");
-    assert_eq!(lines[9], "D sp");
+    assert_eq!(lines[9], "D sereno");
     assert_eq!(lines[10], "OK");
     assert!(lines[11].starts_with("D 0."), "{}", lines[11]);
     assert_eq!(lines[13], "D - - -");
@@ -285,7 +285,7 @@ fn a_flood_of_bytes_without_a_newline_ends_in_a_clean_failure() {
     assert_eq!(run.lines(), ["OK Pleased to meet you"]);
     // Exit 1 with a message, not a panic (101) and not a signal (None).
     assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert!(run.stderr.contains("sp-pinentry"));
+    assert!(run.stderr.contains("sereno-pinentry"));
 }
 
 #[test]
@@ -371,13 +371,13 @@ const GRIP: &str = "D1B10964EEF440C171B08245F67E9240C4DDD145";
 /// A stand-in for the Gate's control socket. It answers one frame and hands the frame back.
 struct FakeGate {
     dir: TempDir,
-    thread: std::thread::JoinHandle<Option<sp_control::PendingPin>>,
+    thread: std::thread::JoinHandle<Option<sereno_control::PendingPin>>,
     /// The keygrips of the paste notices that arrived, before the PIN.
     pastes: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl FakeGate {
-    fn start(reply: sp_control::Reply) -> Self {
+    fn start(reply: sereno_control::Reply) -> Self {
         let dir = TempDir::new();
         let listener = std::os::unix::net::UnixListener::bind(dir.path().join("control")).unwrap();
         let pastes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -386,9 +386,9 @@ impl FakeGate {
             let (mut stream, _) = listener.accept().ok()?;
             let mut query = [0; 41];
             std::io::Read::read_exact(&mut stream, &mut query).ok()?;
-            assert_eq!(query[0], sp_control::CONTEXT_REQUEST);
+            assert_eq!(query[0], sereno_control::CONTEXT_REQUEST);
             assert_eq!(&query[1..], GRIP.as_bytes());
-            sp_control::DialogContext {
+            sereno_control::DialogContext {
                 requester: "git ← bash ← kitty".into(),
                 weak: true,
                 operation: "sign".into(),
@@ -403,24 +403,25 @@ impl FakeGate {
             let (mut stream, _) = listener.accept().ok()?;
             let mut request = [0];
             std::io::Read::read_exact(&mut stream, &mut request).ok()?;
-            if request != [sp_control::PHRASE_REQUEST] {
+            if request != [sereno_control::PHRASE_REQUEST] {
                 return None;
             }
-            sp_control::write_phrase(&mut stream, None).ok()?;
+            sereno_control::write_phrase(&mut stream, None).ok()?;
             drop(stream);
             loop {
                 let (mut stream, _) = listener.accept().ok()?;
                 let mut kind = [0];
                 std::io::Read::read_exact(&mut stream, &mut kind).ok()?;
                 let mut frame = std::io::Read::chain(&kind[..], &mut stream);
-                if kind[0] == sp_control::PASTE_NOTICE {
-                    let keygrip = sp_control::read_paste_notice(&mut frame).ok()?;
+                if kind[0] == sereno_control::PASTE_NOTICE {
+                    let keygrip = sereno_control::read_paste_notice(&mut frame).ok()?;
                     seen_pastes.lock().unwrap().push(keygrip.to_string());
-                    sp_control::write_reply(&mut stream, sp_control::Reply::Accepted).ok()?;
+                    sereno_control::write_reply(&mut stream, sereno_control::Reply::Accepted)
+                        .ok()?;
                     continue;
                 }
-                let pending = sp_control::read_pending_pin(&mut frame).ok()?;
-                sp_control::write_reply(&mut stream, reply).ok()?;
+                let pending = sereno_control::read_pending_pin(&mut frame).ok()?;
+                sereno_control::write_reply(&mut stream, reply).ok()?;
                 return Some(pending);
             }
         });
@@ -439,7 +440,7 @@ impl FakeGate {
 fn with_control(socket: &str, script: &str, input: &str) -> Run {
     run_with(
         &[],
-        &[(sp_control::ENV_SOCKET, socket)],
+        &[(sereno_control::ENV_SOCKET, socket)],
         Some(script),
         input.as_bytes(),
     )
@@ -447,7 +448,7 @@ fn with_control(socket: &str, script: &str, input: &str) -> Run {
 
 #[test]
 fn the_dialog_has_two_fields_and_the_pin_reaches_the_control_socket() {
-    let gate = FakeGate::start(sp_control::Reply::Accepted);
+    let gate = FakeGate::start(sereno_control::Reply::Accepted);
     let input = format!(
         "SETKEYINFO n/{}\nSETDESC hello\nGETPIN\nBYE\n",
         GRIP.to_lowercase()
@@ -498,7 +499,7 @@ fn the_dialog_has_two_fields_and_the_pin_reaches_the_control_socket() {
 
 #[test]
 fn a_pasted_passphrase_is_reported_to_the_gate_as_a_fact_without_the_text() {
-    let gate = FakeGate::start(sp_control::Reply::Accepted);
+    let gate = FakeGate::start(sereno_control::Reply::Accepted);
     let input = format!("SETKEYINFO n/{GRIP}\nGETPIN\nBYE\n");
     let run = with_control(
         &gate.socket(),
@@ -513,7 +514,7 @@ fn a_pasted_passphrase_is_reported_to_the_gate_as_a_fact_without_the_text() {
 
 #[test]
 fn typing_the_passphrase_sends_no_paste_notice() {
-    let gate = FakeGate::start(sp_control::Reply::Accepted);
+    let gate = FakeGate::start(sereno_control::Reply::Accepted);
     let input = format!("SETKEYINFO n/{GRIP}\nGETPIN\nBYE\n");
     let run = with_control(&gate.socket(), "secrets my-passphrase 0427\n", &input);
     assert_eq!(run.lines()[2], "D my-passphrase");
@@ -523,7 +524,7 @@ fn typing_the_passphrase_sends_no_paste_notice() {
 
 #[test]
 fn a_gate_that_refuses_the_pin_means_the_agent_gets_an_error_and_no_passphrase() {
-    let gate = FakeGate::start(sp_control::Reply::Rejected);
+    let gate = FakeGate::start(sereno_control::Reply::Rejected);
     let input = format!("SETKEYINFO n/{GRIP}\nGETPIN\nBYE\n");
     let run = with_control(&gate.socket(), "secrets my-passphrase 0427\n", &input);
     assert_eq!(run.lines()[2], "ERR 83886166 Pinentry error <Pinentry>");
@@ -544,7 +545,7 @@ fn an_unreachable_gate_means_an_error_and_no_passphrase() {
 
 #[test]
 fn an_unlock_without_a_key_cannot_get_a_pin_and_is_refused_behind_the_gate() {
-    let gate = FakeGate::start(sp_control::Reply::Accepted);
+    let gate = FakeGate::start(sereno_control::Reply::Accepted);
     let run = with_control(
         &gate.socket(),
         "secrets pw 1234\n",
@@ -558,7 +559,7 @@ fn an_unlock_without_a_key_cannot_get_a_pin_and_is_refused_behind_the_gate() {
 
 #[test]
 fn a_cancelled_dialog_sends_no_pending_pin_to_the_gate() {
-    let gate = FakeGate::start(sp_control::Reply::Accepted);
+    let gate = FakeGate::start(sereno_control::Reply::Accepted);
     let socket = gate.socket();
     let run = with_control(
         &socket,

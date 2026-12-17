@@ -1,5 +1,5 @@
 //! Seam 1, Lockout: three wrong Access PINs against the real Gate with a real `gpg-agent` behind
-//! it, the real `sp-pinentry` and `sp-pin-prompt` programs, and scripted dialogs standing in for
+//! it, the real `sereno-pinentry` and `sereno-pin-prompt` programs, and scripted dialogs standing in for
 //! the user. The notifier is a recording stand-in: no notification daemon is involved.
 //!
 //! Every Requester is a real process. A client is this test binary started again in a helper mode
@@ -30,14 +30,14 @@ use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use sp_dialog::testing::Xvfb;
-use sp_gate::{
+use sereno_dialog::testing::Xvfb;
+use sereno_gate::{
     AccessConfig, AccessControl, CommandPolicy, DisplayEnv, Error, Gate, GateConfig,
     HelperPrompter, ManualClock, Notification, Notifier, UnisolatedLauncher,
 };
 
-const PINENTRY: &str = env!("CARGO_BIN_EXE_sp-pinentry");
-const PIN_PROMPT: &str = env!("CARGO_BIN_EXE_sp-pin-prompt");
+const PINENTRY: &str = env!("CARGO_BIN_EXE_sereno-pinentry");
+const PIN_PROMPT: &str = env!("CARGO_BIN_EXE_sereno-pin-prompt");
 const PASSPHRASE: &str = "correct-horse-battery-staple";
 const LOCKOUT: &str =
     "ERR 67108951 Lockout after three wrong Access PINs: the passphrase is needed again";
@@ -59,7 +59,7 @@ impl TempDir {
     fn new() -> Self {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let path = std::env::temp_dir().join(format!(
-            "sp-pin-{}-{}",
+            "sereno-pin-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
@@ -226,7 +226,7 @@ impl Env {
         fs::write(
             &wrapper,
             format!(
-                "#!/bin/sh\nexport SP_PINENTRY_TEST_SCRIPT='{}'\nexport SP_PINENTRY_TEST_LOG='{}'\nexec '{PINENTRY}' \"$@\"\n",
+                "#!/bin/sh\nexport SERENO_PINENTRY_TEST_SCRIPT='{}'\nexport SERENO_PINENTRY_TEST_LOG='{}'\nexec '{PINENTRY}' \"$@\"\n",
                 pinentry_script.display(),
                 log.display(),
             ),
@@ -245,14 +245,14 @@ impl Env {
         };
         let clock = Arc::new(ManualClock::default());
         let prompter = HelperPrompter::new(PIN_PROMPT, display.clone())
-            .with_env("SP_PIN_PROMPT_TEST_SCRIPT", &helper_script)
-            .with_env("SP_PINENTRY_TEST_LOG", &log);
+            .with_env("SERENO_PIN_PROMPT_TEST_SCRIPT", &helper_script)
+            .with_env("SERENO_PINENTRY_TEST_LOG", &log);
         let notices = Arc::new(Recorder::default());
         let access = Arc::new(
             AccessControl::new(
                 AccessConfig::new(config.cache_ttl),
                 Arc::new(prompter),
-                Arc::clone(&clock) as Arc<dyn sp_gate::Clock>,
+                Arc::clone(&clock) as Arc<dyn sereno_gate::Clock>,
             )
             .with_notifier(Arc::clone(&notices) as Arc<dyn Notifier>),
         );
@@ -361,10 +361,10 @@ impl Env {
             }
         };
         let out = command
-            .env("SP_TEST_SOCKET", &self.gate_socket)
-            .env("SP_TEST_GRIPS", grips.join(","))
+            .env("SERENO_TEST_SOCKET", &self.gate_socket)
+            .env("SERENO_TEST_GRIPS", grips.join(","))
             .env(
-                "SP_TEST_OPERATION",
+                "SERENO_TEST_OPERATION",
                 if operation == Operation::Sign {
                     "sign"
                 } else {
@@ -442,11 +442,11 @@ fn wait_for(mut condition: impl FnMut() -> bool) {
 /// The client side. Not a test: it does nothing unless the tests above started it.
 #[test]
 fn client_process() {
-    let Some(socket) = std::env::var_os("SP_TEST_SOCKET") else {
+    let Some(socket) = std::env::var_os("SERENO_TEST_SOCKET") else {
         return;
     };
-    let grips = std::env::var("SP_TEST_GRIPS").unwrap();
-    let decrypt = std::env::var("SP_TEST_OPERATION").unwrap() == "decrypt";
+    let grips = std::env::var("SERENO_TEST_GRIPS").unwrap();
+    let decrypt = std::env::var("SERENO_TEST_OPERATION").unwrap() == "decrypt";
     // A leading newline: libtest prints its own text in front of the first line.
     println!();
     for grip in grips.split(',') {
@@ -529,7 +529,7 @@ fn three_wrong_pins_across_requesters_flush_all_keys_and_last_passphrase_once() 
     for key in [k1, k2, &env.keys[0].sub] {
         assert!(env.sign(Via::Gpg, key).starts_with(CANCELLED));
     }
-    assert_eq!(env.dialogs("sp-pinentry").len(), 4);
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 4);
     assert_eq!(env.notifications().len(), 1);
 }
 
@@ -545,9 +545,9 @@ fn three_wrong_pins_in_one_dialog_flush_all_keys_and_close_the_dialog() {
     // The right PIN after the third wrong one comes too late: the dialog is closed.
     env.helper_says(&["secret 0000", "secret 0000", "secret 0000", "secret 1234"]);
     assert_eq!(env.sign(Via::Direct, k1), LOCKOUT);
-    assert_eq!(env.dialogs("sp-pin-prompt").len(), 1, "one dialog");
+    assert_eq!(env.dialogs("sereno-pin-prompt").len(), 1, "one dialog");
     assert_eq!(
-        env.rejections("sp-pin-prompt"),
+        env.rejections("sereno-pin-prompt"),
         [
             "Wrong Access PIN. 2 attempts left.",
             "Wrong Access PIN. 1 attempt left."
@@ -563,7 +563,7 @@ fn three_wrong_pins_in_one_dialog_flush_all_keys_and_close_the_dialog() {
     for key in [k1, k2] {
         assert!(env.sign(Via::Gpg, key).starts_with(CANCELLED));
     }
-    assert_eq!(env.dialogs("sp-pinentry").len(), 3);
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 3);
     assert_eq!(env.notifications().len(), 1);
 }
 
@@ -592,7 +592,7 @@ fn correct_pin_resets_attempts_and_cancel_and_timeout_do_not_count() {
     assert!(replies[2].starts_with(CANCELLED), "{replies:?}");
     assert_eq!(replies[3], "OK");
     assert!(env.notifications().is_empty());
-    assert_eq!(env.dialogs("sp-pinentry").len(), 1);
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 1);
 }
 
 #[test]
@@ -606,7 +606,7 @@ fn expiry_discards_pin_and_prevents_last_passphrase_reuse_on_another_key() {
     env.pinentry_says(&[&format!("secrets {PASSPHRASE} 5678")]);
     assert_eq!(env.sign(Via::Gpg, k2), "OK");
     assert_eq!(
-        env.dialogs("sp-pinentry").len(),
+        env.dialogs("sereno-pinentry").len(),
         2,
         "expiry must clear last-passphrase reuse"
     );
@@ -614,7 +614,7 @@ fn expiry_discards_pin_and_prevents_last_passphrase_reuse_on_another_key() {
     env.helper_says(&["secret 1234", "secret 5678"]);
     assert_eq!(env.sign(Via::Direct, k2), "OK");
     assert_eq!(
-        env.rejections("sp-pin-prompt"),
+        env.rejections("sereno-pin-prompt"),
         ["Wrong Access PIN. 2 attempts left."]
     );
     assert!(env.notifications().is_empty());
@@ -663,7 +663,7 @@ fn idle_expiry_flushes_agent_before_any_gated_request_or_cache_query() {
     }
     env.pinentry_says(&[&format!("secrets {PASSPHRASE} 5678")]);
     assert_eq!(env.sign(Via::Gpg, k2), "OK");
-    assert_eq!(env.dialogs("sp-pinentry").len(), 2);
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 2);
     assert!(env.notifications().is_empty());
 
     drop(reader);

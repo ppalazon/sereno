@@ -22,11 +22,11 @@ The production notifier launches `notify-send` directly, limits its environment,
 
 Evidence: implementation commits `061a3e179a` and `8eb3b31850`, integrated by merge `a6167aceaf0d5f4346ea3821573db87dbf34bf8d`. Focused checks after the formatting and normal-build import fix in `f71555d6a8` used `RUSTUP_TOOLCHAIN=1.100.1`:
 
-- `cargo test -p sp-pinentry --test lockout --test access_pin`: exit 0, 28 passed, including idle expiry and bounded shutdown with a stalled agent.
-- `cargo test -p sp-gate --test policy --test lifetime --test notify -- --nocapture`: exit 0, 18 executed cases passed. The real-namespace lifetime case printed `SKIPPED` because this host refuses unprivileged user namespaces. That case is not a verified pass.
-- `cargo test -p sp-gate --lib access::tests`: exit 0, 2 passed.
+- `cargo test -p sereno-pinentry --test lockout --test access_pin`: exit 0, 28 passed, including idle expiry and bounded shutdown with a stalled agent.
+- `cargo test -p sereno-gate --test policy --test lifetime --test notify -- --nocapture`: exit 0, 18 executed cases passed. The real-namespace lifetime case printed `SKIPPED` because this host refuses unprivileged user namespaces. That case is not a verified pass.
+- `cargo test -p sereno-gate --lib access::tests`: exit 0, 2 passed.
 - `cargo fmt --all -- --check`: exit 0.
-- `cargo clippy -p sp-gate -p sp-pinentry --lib --bins -- -D warnings`: exit 0.
+- `cargo clippy -p sereno-gate -p sereno-pinentry --lib --bins -- -D warnings`: exit 0.
 
 The seam tests use real agents, throwaway keys, real helper binaries, scripted dialogs, Xvfb and ManualClock with the test-only unisolated launcher. Real namespace isolation and kill-with-Gate behavior remain unverified.
 

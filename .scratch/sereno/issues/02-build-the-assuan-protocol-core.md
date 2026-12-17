@@ -12,7 +12,7 @@
 
 ## Answer
 
-Merged `ticket/02-assuan-core` into `integration/secure-pinentry` (crate `sp-assuan`: escaping, limits, pinentry server subset, agent client).
+Merged `ticket/02-assuan-core` into `integration/sereno` (crate `sereno-assuan`: escaping, limits, pinentry server subset, agent client).
 Well-formed input round-trips; covered by wire tests and proptest properties.
 Malformed, oversized and truncated input returns an error, never a panic.
 Fuzz: a real libFuzzer smoke run (~1.2M execs) was clean; a seeded std-only harness also runs in `cargo test`.

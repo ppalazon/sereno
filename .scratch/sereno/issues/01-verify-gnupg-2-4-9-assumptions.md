@@ -14,7 +14,7 @@
 
 ## Answer
 
-All five checks are met. Evidence and per-command tables are in `.scratch/secure-pinentry/findings.md`; spec.md and design.md are corrected.
+All five checks are met. Evidence and per-command tables are in `.scratch/sereno/findings.md`; spec.md and design.md are corrected.
 Headline corrections: `PKAUTH` does not exist in 2.4.9; `ttyname`/`ttytype`/`display`/`xauthority` must be answered `OK` and dropped (an `ERR` makes gpg fail) while `putenv` gets an unknown-option error.
 The SSH socket cannot be disabled (only extra and browser can), and `PR_SET_DUMPABLE` cannot be set on the agent from outside (`execve` resets it; the agent sets it itself).
 A keyboard grab blocks KeePassXC's hotkey, so the dialog needs a yield-grabs key; XRecord/XI2 still see grabbed keys.

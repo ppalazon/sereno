@@ -1,4 +1,4 @@
-//! The PIN prompt helper program. The Gate starts it; see `sp_pinentry::pin_prompt`.
+//! The PIN prompt helper program. The Gate starts it; see `sereno_pinentry::pin_prompt`.
 //!
 //! Process hardening precedes setup. The provider then confines the process after X11 and font
 //! setup, before processing input; only existing descriptors remain available: the Gate's pipes and
@@ -8,19 +8,19 @@
 
 use std::process::ExitCode;
 
-use sp_dialog::{DialogConfig, X11Provider};
-use sp_pinentry::Stdout;
-use sp_pinentry::pin_prompt::{Exit, parse_arguments, run_with_context};
+use sereno_dialog::{DialogConfig, X11Provider};
+use sereno_pinentry::Stdout;
+use sereno_pinentry::pin_prompt::{Exit, parse_arguments, run_with_context};
 
 fn main() -> ExitCode {
     // Before any secret exists: no core dumps, not readable through /proc/<pid>/mem.
-    if sp_secmem::harden_process().is_err() {
+    if sereno_secmem::harden_process().is_err() {
         return ExitCode::from(Exit::Failed as u8);
     }
     let args: Vec<_> = std::env::args().skip(1).collect();
     let context_stdin = args.iter().any(|arg| arg == "--context-stdin");
     let context = if context_stdin {
-        match sp_control::DialogContext::read_from(&mut std::io::stdin().lock()) {
+        match sereno_control::DialogContext::read_from(&mut std::io::stdin().lock()) {
             Ok(context) => Some(context),
             Err(_) => return ExitCode::from(Exit::Failed as u8),
         }
@@ -31,12 +31,12 @@ fn main() -> ExitCode {
         match parse_arguments(args.into_iter().filter(|arg| arg != "--context-stdin")) {
             Ok(arguments) => arguments,
             Err(e) => {
-                eprintln!("sp-pin-prompt: {e}");
+                eprintln!("sereno-pin-prompt: {e}");
                 return ExitCode::from(Exit::Failed as u8);
             }
         };
     if arguments.verification_phrase_stdin {
-        arguments.verification_phrase = match sp_control::read_phrase(&mut std::io::stdin()) {
+        arguments.verification_phrase = match sereno_control::read_phrase(&mut std::io::stdin()) {
             Ok(Some(phrase)) => Some(std::sync::Arc::new(phrase)),
             _ => return ExitCode::from(Exit::Failed as u8),
         };
@@ -51,7 +51,9 @@ fn main() -> ExitCode {
     let mut verdicts = std::io::stdin().lock();
     let exit = {
         #[cfg(feature = "scripted-provider")]
-        if let Some(mut provider) = sp_pinentry::scripted::from_env("SP_PIN_PROMPT_TEST_SCRIPT") {
+        if let Some(mut provider) =
+            sereno_pinentry::scripted::from_env("SERENO_PIN_PROMPT_TEST_SCRIPT")
+        {
             run_with_context(
                 &arguments,
                 context.as_ref(),

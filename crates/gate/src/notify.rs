@@ -51,7 +51,7 @@ impl Notifier for NoNotifier {
     fn notify(&self, _notification: &Notification) {}
 }
 
-/// Runs `notify-send`: `notify-send --app-name=sp-gate --urgency=critical -- SUMMARY BODY`.
+/// Runs `notify-send`: `notify-send --app-name=sereno-gate --urgency=critical -- SUMMARY BODY`.
 #[derive(Debug, Clone)]
 pub struct NotifySend {
     program: PathBuf,
@@ -77,7 +77,7 @@ impl NotifySend {
         command
             .env_clear()
             .args([
-                "--app-name=sp-gate",
+                "--app-name=sereno-gate",
                 "--urgency=critical",
                 "--icon=dialog-warning",
                 "--",

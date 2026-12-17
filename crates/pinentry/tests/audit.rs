@@ -1,5 +1,5 @@
 //! Seam 1, the audit journal: every decision of the real Gate, with a real `gpg-agent` behind it,
-//! the real `sp-pinentry` and `sp-pin-prompt` programs and scripted dialogs, ends up in a journal
+//! the real `sereno-pinentry` and `sereno-pin-prompt` programs and scripted dialogs, ends up in a journal
 //! socket that this test owns where `journald` would be. The tests read the entries the way an
 //! administrator would and look for secrets in them.
 //!
@@ -31,14 +31,14 @@ use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use sp_dialog::testing::Xvfb;
-use sp_gate::{
+use sereno_dialog::testing::Xvfb;
+use sereno_gate::{
     AccessConfig, AccessControl, Audit, CommandPolicy, DisplayEnv, Error, Gate, GateConfig,
     HelperPrompter, Journal, ManualClock, Notification, Notifier, UnisolatedLauncher,
 };
 
-const PINENTRY: &str = env!("CARGO_BIN_EXE_sp-pinentry");
-const PIN_PROMPT: &str = env!("CARGO_BIN_EXE_sp-pin-prompt");
+const PINENTRY: &str = env!("CARGO_BIN_EXE_sereno-pinentry");
+const PIN_PROMPT: &str = env!("CARGO_BIN_EXE_sereno-pin-prompt");
 const PASSPHRASE: &str = "correct-horse-battery-staple";
 const LOCKOUT: &str =
     "ERR 67108951 Lockout after three wrong Access PINs: the passphrase is needed again";
@@ -88,7 +88,7 @@ impl FakeJournald {
     fn of_kind(&self, kind: &str) -> Vec<Entry> {
         self.entries()
             .into_iter()
-            .filter(|entry| entry["SP_EVENT"] == kind)
+            .filter(|entry| entry["SERENO_EVENT"] == kind)
             .collect()
     }
 }
@@ -115,7 +115,7 @@ impl TempDir {
     fn new() -> Self {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let path = std::env::temp_dir().join(format!(
-            "sp-pin-{}-{}",
+            "sereno-pin-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
@@ -283,7 +283,7 @@ impl Env {
         fs::write(
             &wrapper,
             format!(
-                "#!/bin/sh\nexport SP_PINENTRY_TEST_SCRIPT='{}'\nexport SP_PINENTRY_TEST_LOG='{}'\nexec '{PINENTRY}' \"$@\"\n",
+                "#!/bin/sh\nexport SERENO_PINENTRY_TEST_SCRIPT='{}'\nexport SERENO_PINENTRY_TEST_LOG='{}'\nexec '{PINENTRY}' \"$@\"\n",
                 pinentry_script.display(),
                 log.display(),
             ),
@@ -302,8 +302,8 @@ impl Env {
         };
         let clock = Arc::new(ManualClock::default());
         let prompter = HelperPrompter::new(PIN_PROMPT, display.clone())
-            .with_env("SP_PIN_PROMPT_TEST_SCRIPT", &helper_script)
-            .with_env("SP_PINENTRY_TEST_LOG", &log);
+            .with_env("SERENO_PIN_PROMPT_TEST_SCRIPT", &helper_script)
+            .with_env("SERENO_PINENTRY_TEST_LOG", &log);
         let journald = Arc::new(FakeJournald::bind(dir.path()));
         let audit: Arc<dyn Audit> = Arc::new(Journal::at(&journald.path).unwrap());
         let notices = Arc::new(Recorder {
@@ -315,10 +315,10 @@ impl Env {
             AccessControl::new(
                 AccessConfig::new(config.cache_ttl),
                 Arc::new(prompter),
-                Arc::clone(&clock) as Arc<dyn sp_gate::Clock>,
+                Arc::clone(&clock) as Arc<dyn sereno_gate::Clock>,
             )
             .with_verification_phrase(Some(Arc::new(
-                sp_secmem::SecretBuf::from_slice(PHRASE.as_bytes()).unwrap(),
+                sereno_secmem::SecretBuf::from_slice(PHRASE.as_bytes()).unwrap(),
             )))
             .with_notifier(Arc::clone(&notices) as Arc<dyn Notifier>)
             .with_audit(Arc::clone(&audit)),
@@ -425,10 +425,10 @@ impl Env {
             }
         };
         let out = command
-            .env("SP_TEST_SOCKET", &self.gate_socket)
-            .env("SP_TEST_GRIPS", grips.join(","))
+            .env("SERENO_TEST_SOCKET", &self.gate_socket)
+            .env("SERENO_TEST_GRIPS", grips.join(","))
             .env(
-                "SP_TEST_OPERATION",
+                "SERENO_TEST_OPERATION",
                 if operation == Operation::Sign {
                     "sign"
                 } else {
@@ -506,11 +506,11 @@ fn wait_for(mut condition: impl FnMut() -> bool) {
 /// The client side. Not a test: it does nothing unless the tests above started it.
 #[test]
 fn client_process() {
-    let Some(socket) = std::env::var_os("SP_TEST_SOCKET") else {
+    let Some(socket) = std::env::var_os("SERENO_TEST_SOCKET") else {
         return;
     };
-    let grips = std::env::var("SP_TEST_GRIPS").unwrap();
-    let decrypt = std::env::var("SP_TEST_OPERATION").unwrap() == "decrypt";
+    let grips = std::env::var("SERENO_TEST_GRIPS").unwrap();
+    let decrypt = std::env::var("SERENO_TEST_OPERATION").unwrap() == "decrypt";
     // A leading newline: libtest prints its own text in front of the first line.
     println!();
     for grip in grips.split(',') {
@@ -606,8 +606,8 @@ impl Env {
             .into_iter()
             .map(|entry| {
                 (
-                    entry["SP_EVENT"].clone(),
-                    entry.get("SP_REASON").cloned().unwrap_or_default(),
+                    entry["SERENO_EVENT"].clone(),
+                    entry.get("SERENO_REASON").cloned().unwrap_or_default(),
                 )
             })
             .collect()
@@ -638,26 +638,29 @@ fn every_decision_type_leaves_an_entry_in_the_journal() {
     assert_eq!(env.sign(Via::Gpg, k1), "OK");
     let allowed = env.journald.of_kind("allowed");
     assert_eq!(allowed.len(), 1, "{:?}", env.trail());
-    assert_eq!(allowed[0]["SP_OPERATION"], "sign");
-    assert_eq!(allowed[0]["SP_KEYGRIP"], *k1);
+    assert_eq!(allowed[0]["SERENO_OPERATION"], "sign");
+    assert_eq!(allowed[0]["SERENO_KEYGRIP"], *k1);
     assert!(
-        allowed[0]["SP_REQUESTER"].contains("(pid "),
+        allowed[0]["SERENO_REQUESTER"].contains("(pid "),
         "{:?}",
         allowed[0]
     );
     let pastes = env.journald.of_kind("paste");
     assert_eq!(pastes.len(), 1, "{:?}", env.trail());
-    assert_eq!(pastes[0]["SP_KEYGRIP"], *k1);
-    assert_eq!(pastes[0]["SP_REQUESTER"], allowed[0]["SP_REQUESTER"]);
+    assert_eq!(pastes[0]["SERENO_KEYGRIP"], *k1);
+    assert_eq!(
+        pastes[0]["SERENO_REQUESTER"],
+        allowed[0]["SERENO_REQUESTER"]
+    );
 
     // Another Requester: a wrong PIN is denied, then the right one in the same dialog allowed.
     env.helper_says(&[&format!("secret {WRONG_PIN}"), &format!("secret {PIN}")]);
     assert_eq!(env.sign(Via::Direct, k1), "OK");
     let denied = env.journald.of_kind("denied");
     assert_eq!(denied.len(), 1, "{:?}", env.trail());
-    assert_eq!(denied[0]["SP_REASON"], "Wrong Access PIN");
-    assert_eq!(denied[0]["SP_OPERATION"], "sign");
-    assert_eq!(denied[0]["SP_KEYGRIP"], *k1);
+    assert_eq!(denied[0]["SERENO_REASON"], "Wrong Access PIN");
+    assert_eq!(denied[0]["SERENO_OPERATION"], "sign");
+    assert_eq!(denied[0]["SERENO_KEYGRIP"], *k1);
     assert_eq!(env.journald.of_kind("allowed").len(), 2);
 
     // Commands the policy blocks, and one it quietly drops.
@@ -671,9 +674,9 @@ fn every_decision_type_leaves_an_entry_in_the_journal() {
         .iter()
         .map(|entry| {
             (
-                entry["SP_COMMAND"].clone(),
-                entry.get("SP_OPTION").cloned().unwrap_or_default(),
-                entry["SP_ACTION"].clone(),
+                entry["SERENO_COMMAND"].clone(),
+                entry.get("SERENO_OPTION").cloned().unwrap_or_default(),
+                entry["SERENO_ACTION"].clone(),
             )
         })
         .collect();
@@ -693,7 +696,7 @@ fn every_decision_type_leaves_an_entry_in_the_journal() {
     assert!(
         blocked
             .iter()
-            .all(|entry| entry.contains_key("SP_REQUESTER"))
+            .all(|entry| entry.contains_key("SERENO_REQUESTER"))
     );
 
     // Lockout: three wrong PINs in one dialog. The journal has it before the notification goes
@@ -703,9 +706,9 @@ fn every_decision_type_leaves_an_entry_in_the_journal() {
     assert_eq!(env.sign(Via::Direct, k1), LOCKOUT);
     let lockouts = env.journald.of_kind("lockout");
     assert_eq!(lockouts.len(), 1, "{:?}", env.trail());
-    assert_eq!(lockouts[0]["SP_KEYGRIP"], *k1);
+    assert_eq!(lockouts[0]["SERENO_KEYGRIP"], *k1);
     assert_eq!(lockouts[0]["PRIORITY"], "4");
-    assert!(lockouts[0]["SP_REQUESTER"].contains("(pid "));
+    assert!(lockouts[0]["SERENO_REQUESTER"].contains("(pid "));
     assert_eq!(env.notifications().len(), 1);
     assert_eq!(*env.notices.journaled_first.lock().unwrap(), [true]);
     // The request that caused it is refused and journaled too.
@@ -713,7 +716,7 @@ fn every_decision_type_leaves_an_entry_in_the_journal() {
         .journald
         .of_kind("denied")
         .iter()
-        .map(|entry| entry["SP_REASON"].clone())
+        .map(|entry| entry["SERENO_REASON"].clone())
         .collect();
     assert_eq!(reasons.len(), 4, "{reasons:?}");
     assert_eq!(reasons[..3], ["Wrong Access PIN"; 3], "{reasons:?}");
@@ -746,7 +749,7 @@ fn no_secret_ever_reaches_the_journal() {
     let _ = env.sign(Via::GpgUnderShell, k1);
 
     let entries = env.journald.entries();
-    let kinds: Vec<&str> = entries.iter().map(|e| e["SP_EVENT"].as_str()).collect();
+    let kinds: Vec<&str> = entries.iter().map(|e| e["SERENO_EVENT"].as_str()).collect();
     for kind in ["allowed", "denied", "blocked", "lockout", "paste"] {
         assert!(kinds.contains(&kind), "no {kind} entry in {kinds:?}");
     }
@@ -782,12 +785,14 @@ fn a_paste_notice_from_anyone_but_the_pinentry_in_flight_is_not_journaled() {
     env.pinentry_says(&[&format!("secrets {PASSPHRASE} {PIN}")]);
     assert_eq!(env.sign(Via::Gpg, k1), "OK");
     // This process is no pinentry of the agent, and no request is waiting for one.
-    let grip = sp_control::Keygrip::parse(k1.as_bytes()).unwrap();
-    let refused = sp_control::send_paste_notice(&env.control_socket, &grip);
+    let grip = sereno_control::Keygrip::parse(k1.as_bytes()).unwrap();
+    let refused = sereno_control::send_paste_notice(&env.control_socket, &grip);
     assert!(
         matches!(
             refused,
-            Err(sp_control::SendError::Refused(sp_control::Reply::Rejected))
+            Err(sereno_control::SendError::Refused(
+                sereno_control::Reply::Rejected
+            ))
         ),
         "{refused:?}"
     );

@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use sp_gate::{Notification, Notifier, NotifySend, escape_markup};
+use sereno_gate::{Notification, Notifier, NotifySend, escape_markup};
 
 /// A stand-in for `notify-send` that writes one argument per line, then the environment.
 fn fake_notify_send(dir: &Path) -> std::path::PathBuf {
@@ -37,7 +37,7 @@ fn wait_for_file(path: &Path) -> String {
 
 #[test]
 fn the_text_is_one_argument_each_and_no_shell_sees_it() {
-    let dir = std::env::temp_dir().join(format!("sp-notify-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("sereno-notify-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let marker = dir.join("injected");
     let summary = format!("Lockout; touch {}", marker.display());
@@ -65,7 +65,7 @@ fn the_text_is_one_argument_each_and_no_shell_sees_it() {
     // Only what the program needs to reach the desktop is passed on.
     let leaked: Vec<&str> = seen
         .lines()
-        .filter(|line| line.starts_with("SP_") || line.starts_with("GNUPGHOME"))
+        .filter(|line| line.starts_with("SERENO_") || line.starts_with("GNUPGHOME"))
         .collect();
     assert!(leaked.is_empty(), "{leaked:?}");
     fs::remove_dir_all(&dir).unwrap();

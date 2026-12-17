@@ -1,7 +1,7 @@
 //! Opt-in startup phrase. Commands use ASCII whitespace, single/double quotes and backslash
 //! escapes (outside single quotes); no expansions, substitutions, redirection or shell execution.
 use rustix::event::{PollFd, PollFlags, Timespec};
-use sp_secmem::SecretBuf;
+use sereno_secmem::SecretBuf;
 use std::io::{self, Read};
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 /// The most bytes read from the command or descriptor.
 const MAX_INPUT: usize = 8192;
 /// The most characters kept.
-const MAX_LEN: usize = sp_control::MAX_PHRASE_LEN;
+const MAX_LEN: usize = sereno_control::MAX_PHRASE_LEN;
 
 fn failure() -> io::Error {
     io::Error::other("Verification Phrase unavailable (empty, failed, oversized or timed out)")
@@ -60,7 +60,7 @@ pub fn argv(command: &str) -> io::Result<Vec<String>> {
 }
 
 /// Reads bounded input into locked memory, strips ANSI sequences and non-ASCII/control bytes,
-/// collapses whitespace and keeps at most [`sp_control::MAX_PHRASE_LEN`] printable ASCII characters.
+/// collapses whitespace and keeps at most [`sereno_control::MAX_PHRASE_LEN`] printable ASCII characters.
 pub fn from_reader(mut reader: impl Read) -> io::Result<SecretBuf> {
     let mut raw = SecretBuf::new(MAX_INPUT).map_err(|_| failure())?;
     let mut chunk = [0; 256];
@@ -68,7 +68,7 @@ pub fn from_reader(mut reader: impl Read) -> io::Result<SecretBuf> {
         let read = reader.read(&mut chunk);
         let result = match read {
             Ok(0) => {
-                sp_secmem::wipe(&mut chunk);
+                sereno_secmem::wipe(&mut chunk);
                 break;
             }
             Ok(n) => chunk
@@ -77,7 +77,7 @@ pub fn from_reader(mut reader: impl Read) -> io::Result<SecretBuf> {
                 .and_then(|read| raw.append(read).map_err(|_| failure())),
             Err(e) => Err(e),
         };
-        sp_secmem::wipe(&mut chunk);
+        sereno_secmem::wipe(&mut chunk);
         result?;
     }
     let mut out = SecretBuf::new(MAX_LEN).map_err(|_| failure())?;

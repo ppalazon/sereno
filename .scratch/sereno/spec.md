@@ -1,6 +1,6 @@
 Status: ready-for-agent
 
-# Secure Pinentry
+# Sereno
 
 Terms follow `GLOSSARY.md`. The architecture decision is `docs/adr/0001-gate-in-front-of-gpg-agent.md`. The full design and build order are in `design.md` in this directory.
 

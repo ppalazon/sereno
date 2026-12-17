@@ -18,7 +18,7 @@ pub fn confine_pin_prompt() -> io::Result<()> {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
         #[cfg(feature = "test-support")]
-        let probe = std::env::var("SP_PIN_PROMPT_SECCOMP_PROBE").ok();
+        let probe = std::env::var("SERENO_PIN_PROMPT_SECCOMP_PROBE").ok();
         install()?;
         #[cfg(feature = "test-support")]
         if let Some(probe) = probe {

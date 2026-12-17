@@ -5,7 +5,7 @@ use std::io::Write;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::thread;
 
-use sp_control::{
+use sereno_control::{
     FrameError, Keygrip, Reply, SendError, read_paste_notice, read_pending_pin, send_paste_notice,
     send_pending_pin, write_reply,
 };

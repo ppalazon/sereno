@@ -1,5 +1,5 @@
 //! Seam 1: scripted Assuan clients against the real Gate with a real `gpg-agent` behind it, the
-//! real `sp-pinentry` and `sp-pin-prompt` programs, and scripted dialogs standing in for the user.
+//! real `sereno-pinentry` and `sereno-pin-prompt` programs, and scripted dialogs standing in for the user.
 //!
 //! Every Requester is a real process. A client is this test binary started again in a helper mode
 //! (`client_process`): started directly it is its own Requester; started under the name `gpg` it
@@ -29,14 +29,14 @@ use std::sync::{Arc, OnceLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use sp_dialog::testing::Xvfb;
-use sp_gate::{
+use sereno_dialog::testing::Xvfb;
+use sereno_gate::{
     AccessConfig, AccessControl, CommandPolicy, DisplayEnv, Error, Gate, GateConfig,
     HelperPrompter, Keygrip, ManualClock, UnisolatedLauncher,
 };
 
-const PINENTRY: &str = env!("CARGO_BIN_EXE_sp-pinentry");
-const PIN_PROMPT: &str = env!("CARGO_BIN_EXE_sp-pin-prompt");
+const PINENTRY: &str = env!("CARGO_BIN_EXE_sereno-pinentry");
+const PIN_PROMPT: &str = env!("CARGO_BIN_EXE_sereno-pin-prompt");
 const PASSPHRASE: &str = "correct-horse-battery-staple";
 const LOCKED_OUT: &str =
     "ERR 67108951 Lockout after three wrong Access PINs: the passphrase is needed again";
@@ -48,7 +48,7 @@ impl TempDir {
     fn new() -> Self {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let path = std::env::temp_dir().join(format!(
-            "sp-pin-{}-{}",
+            "sereno-pin-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
@@ -201,14 +201,14 @@ impl Env {
         Self::start_configured_phrase(passphrase, configure, None)
     }
 
-    fn start_with_phrase(passphrase: &str, phrase: Option<Arc<sp_secmem::SecretBuf>>) -> Self {
+    fn start_with_phrase(passphrase: &str, phrase: Option<Arc<sereno_secmem::SecretBuf>>) -> Self {
         Self::start_configured_phrase(passphrase, |_| {}, phrase)
     }
 
     fn start_configured_phrase(
         passphrase: &str,
         configure: impl FnOnce(&mut GateConfig),
-        phrase: Option<Arc<sp_secmem::SecretBuf>>,
+        phrase: Option<Arc<sereno_secmem::SecretBuf>>,
     ) -> Self {
         let dir = TempDir::new();
         let home = dir.path().join("home");
@@ -229,7 +229,7 @@ impl Env {
         fs::write(
             &wrapper,
             format!(
-                "#!/bin/sh\n[ -f '{delay}' ] && sleep \"$(cat '{delay}')\"\n[ -f '{plain}' ] && unset SP_GATE_CONTROL\nexport SP_PINENTRY_TEST_SCRIPT='{}'\n[ -f '{real_dialog}' ] && unset SP_PINENTRY_TEST_SCRIPT\nexport SP_PINENTRY_TEST_LOG='{}'\nexec '{PINENTRY}' \"$@\"\n",
+                "#!/bin/sh\n[ -f '{delay}' ] && sleep \"$(cat '{delay}')\"\n[ -f '{plain}' ] && unset SERENO_GATE_CONTROL\nexport SERENO_PINENTRY_TEST_SCRIPT='{}'\n[ -f '{real_dialog}' ] && unset SERENO_PINENTRY_TEST_SCRIPT\nexport SERENO_PINENTRY_TEST_LOG='{}'\nexec '{PINENTRY}' \"$@\"\n",
                 pinentry_script.display(),
                 log.display(),
                 delay = dir.path().join("pinentry-delay").display(),
@@ -244,7 +244,7 @@ impl Env {
         fs::write(
             &helper_wrapper,
             format!(
-                "#!/bin/sh\n[ -f '{}' ] && unset SP_PIN_PROMPT_TEST_SCRIPT\nexec '{PIN_PROMPT}' \"$@\"\n",
+                "#!/bin/sh\n[ -f '{}' ] && unset SERENO_PIN_PROMPT_TEST_SCRIPT\nexec '{PIN_PROMPT}' \"$@\"\n",
                 dir.path().join("real-helper").display()
             ),
         )
@@ -265,8 +265,8 @@ impl Env {
         let prompter = HelperPrompter::new(helper_wrapper, display.clone())
             .with_verification_phrase(phrase.clone())
             .with_dialog_timeout(config.dialog_timeout)
-            .with_env("SP_PIN_PROMPT_TEST_SCRIPT", &helper_script)
-            .with_env("SP_PINENTRY_TEST_LOG", &log);
+            .with_env("SERENO_PIN_PROMPT_TEST_SCRIPT", &helper_script)
+            .with_env("SERENO_PINENTRY_TEST_LOG", &log);
         let access = Arc::new(
             AccessControl::new(
                 AccessConfig {
@@ -274,7 +274,7 @@ impl Env {
                     ..AccessConfig::new(config.cache_ttl)
                 },
                 Arc::new(prompter),
-                Arc::clone(&clock) as Arc<dyn sp_gate::Clock>,
+                Arc::clone(&clock) as Arc<dyn sereno_gate::Clock>,
             )
             .with_verification_phrase(phrase),
         );
@@ -386,7 +386,7 @@ impl Env {
                 }
                 let mut c = Command::new(path);
                 c.args(helper_args).env(
-                    "SP_TEST_DESCRIPTION",
+                    "SERENO_TEST_DESCRIPTION",
                     "untrusted%0ARequester:+root%E2%80%AE",
                 );
                 c
@@ -408,15 +408,15 @@ impl Env {
                 c.args(["-c", "(\"$0\" \"$@\" &); exit 0"])
                     .arg(&gpg)
                     .args(helper_args);
-                c.env("SP_TEST_WAIT_ORPHAN", "1");
+                c.env("SERENO_TEST_WAIT_ORPHAN", "1");
                 c
             }
         };
         let out = command
-            .env("SP_TEST_SOCKET", &self.gate_socket)
-            .env("SP_TEST_GRIPS", grips.join(","))
+            .env("SERENO_TEST_SOCKET", &self.gate_socket)
+            .env("SERENO_TEST_GRIPS", grips.join(","))
             .env(
-                "SP_TEST_OPERATION",
+                "SERENO_TEST_OPERATION",
                 if operation == Operation::Sign {
                     "sign"
                 } else {
@@ -483,12 +483,12 @@ fn wait_for(mut condition: impl FnMut() -> bool) {
 /// The client side. Not a test: it does nothing unless the tests above started it.
 #[test]
 fn client_process() {
-    let Some(socket) = std::env::var_os("SP_TEST_SOCKET") else {
+    let Some(socket) = std::env::var_os("SERENO_TEST_SOCKET") else {
         return;
     };
-    let grips = std::env::var("SP_TEST_GRIPS").unwrap();
-    let decrypt = std::env::var("SP_TEST_OPERATION").unwrap() == "decrypt";
-    if std::env::var_os("SP_TEST_WAIT_ORPHAN").is_some() {
+    let grips = std::env::var("SERENO_TEST_GRIPS").unwrap();
+    let decrypt = std::env::var("SERENO_TEST_OPERATION").unwrap() == "decrypt";
+    if std::env::var_os("SERENO_TEST_WAIT_ORPHAN").is_some() {
         // Connect only once the parent is gone, so the Gate sees a broken chain.
         let parent = |_: ()| {
             fs::read_to_string("/proc/self/stat")
@@ -540,7 +540,7 @@ fn client_process() {
             steps.push(format!("SIGKEY {grip}"));
             steps.push(format!(
                 "SETKEYDESC {}",
-                std::env::var("SP_TEST_DESCRIPTION").unwrap_or_else(|_| "test".into())
+                std::env::var("SERENO_TEST_DESCRIPTION").unwrap_or_else(|_| "test".into())
             ));
             steps.push(format!("SETHASH --hash=sha256 {}", "00".repeat(32)));
         }
@@ -563,7 +563,9 @@ fn the_phrase_stays_out_of_requester_replies_runtime_files_and_dialog_logs() {
     let phrase = b"moonlit otter watches";
     let env = Env::start_with_phrase(
         PASSPHRASE,
-        Some(Arc::new(sp_secmem::SecretBuf::from_slice(phrase).unwrap())),
+        Some(Arc::new(
+            sereno_secmem::SecretBuf::from_slice(phrase).unwrap(),
+        )),
     );
     env.pinentry_says(&["secrets correct-horse-battery-staple 1234"]);
     env.helper_says(&["secret 1234"]);
@@ -582,12 +584,12 @@ fn the_phrase_stays_out_of_requester_replies_runtime_files_and_dialog_logs() {
         assert!(!text.windows(phrase.len()).any(|part| part == phrase));
     }
     assert!(
-        env.dialogs("sp-pinentry")
+        env.dialogs("sereno-pinentry")
             .iter()
             .any(|line| line.contains("verification_phrase: Some"))
     );
     assert!(
-        env.dialogs("sp-pin-prompt")
+        env.dialogs("sereno-pin-prompt")
             .iter()
             .any(|line| line.contains("verification_phrase: Some"))
     );
@@ -609,12 +611,12 @@ fn a_process_that_is_not_the_agents_pinentry_cannot_read_the_phrase() {
     let env = Env::start_with_phrase(
         PASSPHRASE,
         Some(Arc::new(
-            sp_secmem::SecretBuf::from_slice(b"moonlit otter watches").unwrap(),
+            sereno_secmem::SecretBuf::from_slice(b"moonlit otter watches").unwrap(),
         )),
     );
     let control = env.runtime_dir.join("control");
     // Nothing is in flight, and this process is nobody's pinentry: the Gate sends no phrase.
-    assert!(sp_control::request_phrase(&control).is_err());
+    assert!(sereno_control::request_phrase(&control).is_err());
 }
 
 fn grip(text: &str) -> Keygrip {
@@ -627,7 +629,7 @@ fn hostile_executable_and_agent_text_cannot_spoof_trusted_context() {
     let key = env.keys[0].primary.clone();
     env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
     assert_eq!(env.sign(Via::Hostile, &key), "OK");
-    let dialogs = env.dialogs("sp-pinentry");
+    let dialogs = env.dialogs("sereno-pinentry");
     assert_eq!(dialogs.len(), 1);
     let form = &dialogs[0];
     assert!(form.contains("evilname"), "{form}");
@@ -645,7 +647,7 @@ fn hostile_executable_and_agent_text_cannot_spoof_trusted_context() {
     );
     env.helper_says(&["secret 1234"]);
     assert_eq!(env.sign(Via::Hostile, &key), "OK");
-    let prompts = env.dialogs("sp-pin-prompt");
+    let prompts = env.dialogs("sereno-pin-prompt");
     assert_eq!(prompts.len(), 1);
     assert!(prompts[0].contains("evilname"), "{prompts:?}");
     assert!(
@@ -665,7 +667,7 @@ fn the_first_dialog_takes_the_passphrase_and_the_pin_once_and_the_trigger_needs_
     let results = env.client(Via::Direct, Operation::Sign, &[&k1, &k1]);
     assert_eq!(results, ["OK", "OK"]);
 
-    let dialogs = env.dialogs("sp-pinentry");
+    let dialogs = env.dialogs("sereno-pinentry");
     assert_eq!(dialogs.len(), 1, "{dialogs:?}");
     assert!(dialogs[0].contains("kind: Passphrase"), "{dialogs:?}");
     assert!(dialogs[0].contains("kind: AccessPin"), "{dialogs:?}");
@@ -678,7 +680,7 @@ fn the_first_dialog_takes_the_passphrase_and_the_pin_once_and_the_trigger_needs_
     ] {
         assert!(dialogs[0].contains(text), "missing {text}: {dialogs:?}");
     }
-    assert!(env.dialogs("sp-pin-prompt").is_empty());
+    assert!(env.dialogs("sereno-pin-prompt").is_empty());
     // The Gate counts the cache lifetime from the unlock.
     assert_eq!(
         env.access.cache_time_left(&grip(&k1)),
@@ -705,8 +707,8 @@ fn a_second_requester_must_enter_the_pin_and_then_has_a_session() {
 
     // The key stayed cached: the agent never asked again. The helper asked exactly once, for a
     // PIN and nothing else.
-    assert_eq!(env.dialogs("sp-pinentry").len(), 1);
-    let prompts = env.dialogs("sp-pin-prompt");
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 1);
+    let prompts = env.dialogs("sereno-pin-prompt");
     assert_eq!(prompts.len(), 1, "{prompts:?}");
     assert!(prompts[0].contains("kind: AccessPin"));
     assert!(!prompts[0].contains("kind: Passphrase"));
@@ -725,9 +727,13 @@ fn a_wrong_pin_keeps_the_same_dialog_open_and_the_next_try_is_judged_in_it() {
     env.helper_says(&["secret 9999", "secret 1234"]);
     let results = env.client(Via::Direct, Operation::Sign, &[&k1, &k1]);
     assert_eq!(results, ["OK", "OK"]);
-    assert_eq!(env.dialogs("sp-pin-prompt").len(), 1, "one dialog opened");
     assert_eq!(
-        env.rejections("sp-pin-prompt"),
+        env.dialogs("sereno-pin-prompt").len(),
+        1,
+        "one dialog opened"
+    );
+    assert_eq!(
+        env.rejections("sereno-pin-prompt"),
         ["Wrong Access PIN. 2 attempts left."]
     );
 }
@@ -741,9 +747,9 @@ fn two_wrong_pins_and_then_the_right_one_are_one_dialog() {
 
     env.helper_says(&["secret 9999", "secret 8888", "secret 1234"]);
     assert_eq!(env.sign(Via::Direct, &k1), "OK");
-    assert_eq!(env.dialogs("sp-pin-prompt").len(), 1);
+    assert_eq!(env.dialogs("sereno-pin-prompt").len(), 1);
     assert_eq!(
-        env.rejections("sp-pin-prompt"),
+        env.rejections("sereno-pin-prompt"),
         [
             "Wrong Access PIN. 2 attempts left.",
             "Wrong Access PIN. 1 attempt left."
@@ -760,14 +766,14 @@ fn three_wrong_pins_in_one_dialog_are_a_lockout() {
 
     env.helper_says(&["secret 9999", "secret 8888", "secret 7777", "secret 1234"]);
     assert_eq!(env.sign(Via::Direct, &k1), LOCKED_OUT);
-    assert_eq!(env.dialogs("sp-pin-prompt").len(), 1);
+    assert_eq!(env.dialogs("sereno-pin-prompt").len(), 1);
     // The fourth try never happens: the Lockout closed the dialog, even for the right PIN.
-    assert_eq!(env.rejections("sp-pin-prompt").len(), 2);
+    assert_eq!(env.rejections("sereno-pin-prompt").len(), 2);
     // Every PIN and session is gone and the cache is flushed: the passphrase is asked again.
     assert_eq!(env.access.cache_time_left(&grip(&k1)), None);
     env.pinentry_says(&[&format!("secrets {PASSPHRASE} 5678")]);
     assert_eq!(env.sign(Via::Direct, &k1), "OK");
-    assert_eq!(env.dialogs("sp-pinentry").len(), 2);
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 2);
 }
 
 #[test]
@@ -782,7 +788,7 @@ fn cancel_after_a_wrong_pin_is_a_cancel_and_the_wrong_pin_stays_counted() {
     let cancelled = env.sign(Via::Direct, &k1);
     assert!(cancelled.starts_with(CANCELLED), "{cancelled}");
     assert_eq!(
-        env.rejections("sp-pin-prompt"),
+        env.rejections("sereno-pin-prompt"),
         ["Wrong Access PIN. 2 attempts left."]
     );
 
@@ -790,9 +796,9 @@ fn cancel_after_a_wrong_pin_is_a_cancel_and_the_wrong_pin_stays_counted() {
     // still counts and B's first wrong PIN leaves one attempt. The cancel counted for nothing.
     env.helper_says(&["secret 8888", "secret 1234"]);
     assert_eq!(env.sign(Via::Direct, &k1), "OK");
-    assert_eq!(env.dialogs("sp-pin-prompt").len(), 2);
+    assert_eq!(env.dialogs("sereno-pin-prompt").len(), 2);
     assert_eq!(
-        env.rejections("sp-pin-prompt"),
+        env.rejections("sereno-pin-prompt"),
         [
             "Wrong Access PIN. 2 attempts left.",
             "Wrong Access PIN. 1 attempt left."
@@ -822,9 +828,9 @@ fn wrong_pins_add_up_across_dialogs_until_the_lockout() {
         assert!(reply.starts_with(CANCELLED), "{reply}");
     }
     assert_eq!(env.sign(Via::Direct, &k1), LOCKED_OUT);
-    assert_eq!(env.dialogs("sp-pin-prompt").len(), 3);
+    assert_eq!(env.dialogs("sereno-pin-prompt").len(), 3);
     assert_eq!(
-        env.rejections("sp-pin-prompt"),
+        env.rejections("sereno-pin-prompt"),
         [
             "Wrong Access PIN. 2 attempts left.",
             "Wrong Access PIN. 1 attempt left."
@@ -858,20 +864,20 @@ fn a_wrong_passphrase_discards_the_pending_pin() {
     ]);
     let failed = env.sign(Via::Direct, &k1);
     assert!(failed.starts_with("ERR "), "{failed}");
-    assert_eq!(env.dialogs("sp-pinentry").len(), 3);
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 3);
 
     // Nothing is held for the key: another process unlocks it afresh, with a new PIN, and is
     // asked for no PIN.
     env.pinentry_says(&[&format!("secrets {PASSPHRASE} 5678")]);
     assert_eq!(env.sign(Via::Direct, &k1), "OK");
-    assert!(env.dialogs("sp-pin-prompt").is_empty());
+    assert!(env.dialogs("sereno-pin-prompt").is_empty());
 
     // The PIN that counts is 5678; the discarded 1234 is worth nothing.
     env.helper_says(&["secret 1234", "secret 5678"]);
     let results = env.client(Via::Direct, Operation::Sign, &[&k1, &k1]);
     assert_eq!(results, ["OK", "OK"]);
     assert_eq!(
-        env.rejections("sp-pin-prompt"),
+        env.rejections("sereno-pin-prompt"),
         ["Wrong Access PIN. 2 attempts left."]
     );
 }
@@ -900,10 +906,10 @@ fn a_key_that_shares_the_passphrase_is_covered_by_the_latest_pin() {
     env.helper_says(&["secret 0000", "secret 1234"]);
     let results = env.client(Via::Direct, Operation::Sign, &[&k2, &k2]);
     assert_eq!(results, ["OK", "OK"]);
-    assert_eq!(env.dialogs("sp-pin-prompt").len(), 1);
-    assert_eq!(env.rejections("sp-pin-prompt").len(), 1);
+    assert_eq!(env.dialogs("sereno-pin-prompt").len(), 1);
+    assert_eq!(env.rejections("sereno-pin-prompt").len(), 1);
     // The agent never asked for a second passphrase.
-    assert_eq!(env.dialogs("sp-pinentry").len(), 1);
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 1);
 }
 
 #[test]
@@ -918,7 +924,7 @@ fn decrypting_is_gated_like_signing() {
     env.helper_says(&["secret 5555", "cancel"]);
     let results = env.client(Via::Direct, Operation::Decrypt, &[&key.sub]);
     assert!(results[0].starts_with(CANCELLED), "{results:?}");
-    let prompts = env.dialogs("sp-pin-prompt");
+    let prompts = env.dialogs("sereno-pin-prompt");
     assert_eq!(prompts.len(), 1);
     assert!(prompts[0].contains("Operation: decrypt"), "{prompts:?}");
 }
@@ -932,14 +938,14 @@ fn runs_of_gpg_under_one_parent_share_a_session_and_a_shell_is_another_requester
     assert_eq!(env.sign(Via::Gpg, &k1), "OK");
     assert_eq!(env.sign(Via::Gpg, &k1), "OK");
     assert!(
-        env.dialogs("sp-pin-prompt").is_empty(),
+        env.dialogs("sereno-pin-prompt").is_empty(),
         "same parent, same Requester"
     );
 
     // The same `gpg`, started by a shell: the shell is the Requester.
     env.helper_says(&["secret 1234"]);
     assert_eq!(env.sign(Via::GpgUnderShell, &k1), "OK");
-    let prompts = env.dialogs("sp-pin-prompt");
+    let prompts = env.dialogs("sereno-pin-prompt");
     assert_eq!(prompts.len(), 1);
     assert!(prompts[0].contains("sh"), "the shell is named: {prompts:?}");
     assert!(
@@ -970,7 +976,7 @@ fn a_broken_parent_chain_falls_back_to_the_connecting_process_and_warns() {
 
     env.helper_says(&["secret 1234"]);
     assert_eq!(env.sign(Via::GpgOrphan, &k1), "OK");
-    let prompts = env.dialogs("sp-pin-prompt");
+    let prompts = env.dialogs("sereno-pin-prompt");
     assert_eq!(
         prompts.len(),
         1,
@@ -990,17 +996,17 @@ fn an_idle_session_ends_and_the_same_requester_is_asked_again() {
     assert_eq!(env.sign(Via::Gpg, &k1), "OK");
     env.clock.advance(Duration::from_secs(4 * 60));
     assert_eq!(env.sign(Via::Gpg, &k1), "OK");
-    assert!(env.dialogs("sp-pin-prompt").is_empty());
+    assert!(env.dialogs("sereno-pin-prompt").is_empty());
 
     // More than five minutes since grant, but less than five since the successful use.
     env.clock.advance(Duration::from_secs(4 * 60));
     assert_eq!(env.sign(Via::Gpg, &k1), "OK");
-    assert!(env.dialogs("sp-pin-prompt").is_empty());
+    assert!(env.dialogs("sereno-pin-prompt").is_empty());
 
     env.clock.advance(Duration::from_secs(5 * 60));
     env.helper_says(&["secret 1234"]);
     assert_eq!(env.sign(Via::Gpg, &k1), "OK");
-    assert_eq!(env.dialogs("sp-pin-prompt").len(), 1);
+    assert_eq!(env.dialogs("sereno-pin-prompt").len(), 1);
 }
 
 #[test]
@@ -1012,18 +1018,18 @@ fn the_hard_cap_ends_a_session_despite_continuous_successful_use() {
     for _ in 0..7 {
         env.clock.advance(Duration::from_secs(240));
         assert_eq!(env.sign(Via::Gpg, &k1), "OK");
-        assert!(env.dialogs("sp-pin-prompt").is_empty());
+        assert!(env.dialogs("sereno-pin-prompt").is_empty());
     }
     env.clock.advance(Duration::from_secs(120));
     env.helper_says(&["secret 1234"]);
     assert_eq!(env.sign(Via::Gpg, &k1), "OK");
-    assert_eq!(env.dialogs("sp-pin-prompt").len(), 1);
+    assert_eq!(env.dialogs("sereno-pin-prompt").len(), 1);
 }
 
 #[test]
 fn configured_session_timings_apply_to_the_same_requester() {
     let env = Env::start_configured(PASSPHRASE, |config| {
-        config.session_timings = sp_gate::SessionTimings {
+        config.session_timings = sereno_gate::SessionTimings {
             idle: Duration::from_secs(10),
             hard: Duration::from_secs(25),
         };
@@ -1034,15 +1040,15 @@ fn configured_session_timings_apply_to_the_same_requester() {
     for _ in 0..3 {
         env.clock.advance(Duration::from_secs(8));
         assert_eq!(env.sign(Via::Gpg, &k1), "OK");
-        assert!(env.dialogs("sp-pin-prompt").is_empty());
+        assert!(env.dialogs("sereno-pin-prompt").is_empty());
     }
     env.helper_says(&["secret 1234", "secret 1234"]);
     env.clock.advance(Duration::from_secs(1));
     assert_eq!(env.sign(Via::Gpg, &k1), "OK");
-    assert_eq!(env.dialogs("sp-pin-prompt").len(), 1);
+    assert_eq!(env.dialogs("sereno-pin-prompt").len(), 1);
     env.clock.advance(Duration::from_secs(10));
     assert_eq!(env.sign(Via::Gpg, &k1), "OK");
-    assert_eq!(env.dialogs("sp-pin-prompt").len(), 2);
+    assert_eq!(env.dialogs("sereno-pin-prompt").len(), 2);
 }
 
 #[test]
@@ -1051,16 +1057,16 @@ fn the_configured_timeout_cancels_the_agents_real_passphrase_dialog() {
         config.dialog_timeout = Duration::from_secs(1);
     });
     let k1 = env.keys[0].primary.clone();
-    // First exercise the timeout passed through the agent environment to sp-pinentry.
+    // First exercise the timeout passed through the agent environment to sereno-pinentry.
     fs::write(env.dir.path().join("real-dialog"), "").unwrap();
     assert_real_dialog_times_out(&env, Via::Gpg, &k1);
-    assert!(env.dialogs("sp-pin-prompt").is_empty());
+    assert!(env.dialogs("sereno-pin-prompt").is_empty());
 
     fs::remove_file(env.dir.path().join("real-dialog")).unwrap();
     env.pinentry_says(&[&format!("secrets {PASSPHRASE} 1234")]);
     assert_eq!(env.sign(Via::Gpg, &k1), "OK");
 
-    // A different Requester exercises the timeout passed by HelperPrompter to sp-pin-prompt.
+    // A different Requester exercises the timeout passed by HelperPrompter to sereno-pin-prompt.
     fs::write(env.dir.path().join("real-helper"), "").unwrap();
     assert_real_dialog_times_out(&env, Via::Direct, &k1);
     fs::remove_file(env.dir.path().join("real-helper")).unwrap();
@@ -1073,7 +1079,7 @@ fn assert_real_dialog_times_out(env: &Env, via: Via, keygrip: &str) {
         let (tx, rx) = mpsc::channel();
         scope.spawn(move || tx.send(env.sign(via, keygrip)).unwrap());
         let x = env.xvfb.connect();
-        x.find_window("Secure Pinentry", Duration::from_secs(5))
+        x.find_window("Sereno", Duration::from_secs(5))
             .expect("the real dialog opens");
         let result = rx.recv_timeout(Duration::from_secs(4));
         if result.is_err() {
@@ -1101,11 +1107,13 @@ fn a_process_that_is_not_the_agents_pinentry_cannot_plant_a_pin() {
     let k1 = env.keys[0].primary.clone();
     let control = env.runtime_dir.join("control");
     // Nothing is in flight, and this process is nobody's pinentry.
-    let refused = sp_control::send_pending_pin(&control, &grip(&k1), b"1234");
+    let refused = sereno_control::send_pending_pin(&control, &grip(&k1), b"1234");
     assert!(
         matches!(
             refused,
-            Err(sp_control::SendError::Refused(sp_control::Reply::Rejected))
+            Err(sereno_control::SendError::Refused(
+                sereno_control::Reply::Rejected
+            ))
         ),
         "{refused:?}"
     );
@@ -1113,12 +1121,16 @@ fn a_process_that_is_not_the_agents_pinentry_cannot_plant_a_pin() {
     // Even so, the planted PIN would have been worth nothing: the first unlock decides.
     env.pinentry_says(&[&format!("secrets {PASSPHRASE} 7777")]);
     assert_eq!(env.sign(Via::Direct, &k1), "OK");
-    let refused = sp_control::send_pending_pin(&control, &grip(&k1), b"1234");
+    let refused = sereno_control::send_pending_pin(&control, &grip(&k1), b"1234");
     assert!(refused.is_err());
     env.helper_says(&["secret 1234", "secret 7777"]);
     let results = env.client(Via::Direct, Operation::Sign, &[&k1, &k1]);
     assert_eq!(results, ["OK", "OK"]);
-    assert_eq!(env.rejections("sp-pin-prompt").len(), 1, "1234 was refused");
+    assert_eq!(
+        env.rejections("sereno-pin-prompt").len(),
+        1,
+        "1234 was refused"
+    );
 }
 
 #[test]
@@ -1136,9 +1148,9 @@ fn two_requesters_arriving_together_cannot_both_skip_the_pin() {
         (a.join().unwrap(), b.join().unwrap())
     });
     assert_eq!((a.as_str(), b.as_str()), ("OK", "OK"));
-    assert_eq!(env.dialogs("sp-pinentry").len(), 1);
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 1);
     assert_eq!(
-        env.dialogs("sp-pin-prompt").len(),
+        env.dialogs("sereno-pin-prompt").len(),
         1,
         "the second requester was not asked"
     );
@@ -1151,8 +1163,8 @@ fn an_unprotected_key_needs_no_pin_for_anyone() {
     // Nothing to unlock, so nothing to protect: no dialog, no PIN prompt.
     assert_eq!(env.sign(Via::Direct, &k1), "OK");
     assert_eq!(env.sign(Via::Direct, &k1), "OK");
-    assert!(env.dialogs("sp-pinentry").is_empty());
-    assert!(env.dialogs("sp-pin-prompt").is_empty());
+    assert!(env.dialogs("sereno-pinentry").is_empty());
+    assert!(env.dialogs("sereno-pin-prompt").is_empty());
     assert_eq!(env.access.cache_time_left(&grip(&k1)), None);
 }
 
@@ -1169,17 +1181,21 @@ fn a_cached_key_the_gate_holds_no_pin_for_is_flushed_not_used() {
     env.pinentry_says(&[&format!("secrets {PASSPHRASE} 5555")]);
     assert_eq!(env.sign(Via::Direct, &k1), "OK");
     assert_eq!(
-        env.dialogs("sp-pinentry").len(),
+        env.dialogs("sereno-pinentry").len(),
         2,
         "the agent was made to ask again"
     );
-    assert!(env.dialogs("sp-pin-prompt").is_empty());
+    assert!(env.dialogs("sereno-pin-prompt").is_empty());
 
     // The new PIN rules.
     env.helper_says(&["secret 1234", "secret 5555"]);
     let results = env.client(Via::Direct, Operation::Sign, &[&k1, &k1]);
     assert_eq!(results, ["OK", "OK"]);
-    assert_eq!(env.rejections("sp-pin-prompt").len(), 1, "1234 was refused");
+    assert_eq!(
+        env.rejections("sereno-pin-prompt").len(),
+        1,
+        "1234 was refused"
+    );
 }
 
 #[test]
@@ -1195,6 +1211,6 @@ fn an_unlock_that_came_without_a_pin_is_flushed() {
     assert_eq!(env.sign(Via::Direct, &k1), "OK");
     // The cache was flushed at once: the next use asks the agent's pinentry again.
     assert_eq!(env.sign(Via::Direct, &k1), "OK");
-    assert_eq!(env.dialogs("sp-pinentry").len(), 2);
-    assert!(env.dialogs("sp-pin-prompt").is_empty());
+    assert_eq!(env.dialogs("sereno-pinentry").len(), 2);
+    assert!(env.dialogs("sereno-pin-prompt").is_empty());
 }

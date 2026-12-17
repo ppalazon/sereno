@@ -1,5 +1,5 @@
 [package]
-name = "sp-gate"
+name = "sereno-gate"
 description = "Gate: authorizes use of cached keys in front of the real gpg-agent."
 version.workspace = true
 edition.workspace = true
@@ -7,11 +7,11 @@ rust-version.workspace = true
 publish.workspace = true
 
 [lib]
-name = "sp_gate"
+name = "sereno_gate"
 path = "src/lib.rs"
 
 [[bin]]
-name = "sp-gate"
+name = "sereno-gate"
 path = "src/main.rs"
 
 [features]
@@ -22,13 +22,13 @@ unisolated-agent = []
 [dependencies]
 libc = "0.2"
 rustix = { version = "1.1", features = ["event", "net"] }
-sp-assuan = { path = "../assuan" }
-sp-control = { path = "../control" }
-sp-secmem = { path = "../secmem" }
+sereno-assuan = { path = "../assuan" }
+sereno-control = { path = "../control" }
+sereno-secmem = { path = "../secmem" }
 
 [dev-dependencies]
 # Enables the feature above for `cargo test` only.
-sp-gate = { path = ".", features = ["unisolated-agent"] }
+sereno-gate = { path = ".", features = ["unisolated-agent"] }
 
 [lints]
 workspace = true

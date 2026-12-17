@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rustix::event::{PollFd, PollFlags};
-use sp_assuan::AgentClient;
+use sereno_assuan::AgentClient;
 
 use crate::agent::{Agent, AgentLauncher, LaunchSpec};
 use crate::config::{GateConfig, RuntimeDir};
@@ -84,7 +84,7 @@ impl Gate {
         let control = bind_socket(&control_path)?;
         let mut env = config.agent_env();
         env.push((
-            sp_control::ENV_SOCKET.into(),
+            sereno_control::ENV_SOCKET.into(),
             control_path.clone().into_os_string(),
         ));
 
@@ -175,7 +175,7 @@ impl Gate {
                     && let Some(cred) = peer_cred(&stream)
                 {
                     scope.spawn(move || {
-                        let timeout = Some(sp_control::IO_TIMEOUT);
+                        let timeout = Some(sereno_control::IO_TIMEOUT);
                         if stream.set_read_timeout(timeout).is_ok()
                             && stream.set_write_timeout(timeout).is_ok()
                         {

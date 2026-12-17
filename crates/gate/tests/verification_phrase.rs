@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use sp_gate::verification_phrase::{from_command, from_reader};
+use sereno_gate::verification_phrase::{from_command, from_reader};
 use std::time::Duration;
 #[test]
 fn command_and_fd_input_are_bounded_and_sanitized() {
@@ -14,7 +14,7 @@ fn command_and_fd_input_are_bounded_and_sanitized() {
 fn cli_rejects_conflicting_invalid_options_and_consumes_an_inherited_fd() {
     use std::io::Write;
     use std::process::{Command, Stdio};
-    let bin = env!("CARGO_BIN_EXE_sp-gate");
+    let bin = env!("CARGO_BIN_EXE_sereno-gate");
     for args in [
         vec!["--verification-phrase-fd", "2"],
         vec!["--verification-phrase-fd", "bad"],
@@ -40,7 +40,7 @@ fn cli_rejects_conflicting_invalid_options_and_consumes_an_inherited_fd() {
         );
     }
     let mut child = Command::new("/bin/sh").args(["-c", "exec 3<&0; exec \"$0\" --verification-phrase-fd 3 --pinentry-program /nonexistent --pin-prompt-program /nonexistent", bin])
-        .env_clear().env("GNUPGHOME", "/nonexistent/sp-phrase-test-home")
+        .env_clear().env("GNUPGHOME", "/nonexistent/sereno-phrase-test-home")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     child
         .stdin
@@ -72,7 +72,7 @@ fn inherited_fd_is_closed_after_reading() {
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
     let fd = reader.into_raw_fd();
-    let phrase = sp_gate::verification_phrase::from_fd(fd, Duration::from_secs(1)).unwrap();
+    let phrase = sereno_gate::verification_phrase::from_fd(fd, Duration::from_secs(1)).unwrap();
     assert_eq!(phrase.as_bytes(), b"blue bird");
     assert_eq!(writer.read(&mut [0u8; 1]).unwrap(), 0);
 }
@@ -91,7 +91,7 @@ fn command_failure_empty_and_timeout_refuse() {
     assert!(from_reader(&[b'x'; 8193][..]).is_err());
     assert!(from_reader(&b"\x1b[31m\n"[..]).is_err());
     assert_eq!(
-        sp_gate::verification_phrase::argv("prog 'one two' \"three four\" five\\ six $HOME;")
+        sereno_gate::verification_phrase::argv("prog 'one two' \"three four\" five\\ six $HOME;")
             .unwrap(),
         ["prog", "one two", "three four", "five six", "$HOME;"]
     );

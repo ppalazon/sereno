@@ -1,6 +1,6 @@
 //! The PIN prompt helper: a separate process that asks for the Access PIN.
 //!
-//! The Gate never draws a window. It starts the helper (`sp-pin-prompt`), which shows the dialog
+//! The Gate never draws a window. It starts the helper (`sereno-pin-prompt`), which shows the dialog
 //! and writes each PIN the user types to its standard output, a pipe the Gate reads. The Gate does
 //! the comparison and answers each PIN with a nonsecret verdict on the helper's standard input.
 //! A bug in the X11 code of the helper therefore reaches a process that holds no PIN and no key,
@@ -9,7 +9,7 @@
 //! # The helper's contract
 //!
 //! ```text
-//! sp-pin-prompt --operation sign|decrypt --requester TEXT [--weak] --keygrip KEYGRIP
+//! sereno-pin-prompt --operation sign|decrypt --requester TEXT [--weak] --keygrip KEYGRIP
 //!                [--timeout SECONDS]
 //! ```
 //!
@@ -39,8 +39,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec};
-use sp_control::{PIN_LEN, PinVerdict};
-use sp_secmem::SecretBuf;
+use sereno_control::{PIN_LEN, PinVerdict};
+use sereno_secmem::SecretBuf;
 
 use crate::DisplayEnv;
 use crate::access::{PinPromptError, PinPrompter, PinRequest};
@@ -74,7 +74,7 @@ impl HelperPrompter {
             program: program.into(),
             display,
             phrase: None,
-            dialog_timeout: sp_control::DEFAULT_DIALOG_TIMEOUT,
+            dialog_timeout: sereno_control::DEFAULT_DIALOG_TIMEOUT,
             timeout: None,
             env: Vec::new(),
         }
@@ -185,7 +185,7 @@ impl PinPrompter for HelperPrompter {
                     .map_err(|e| failed("cannot send dialog context", e))?;
             }
             if self.phrase.is_some() {
-                sp_control::write_phrase(&mut stdin, self.phrase.as_deref())
+                sereno_control::write_phrase(&mut stdin, self.phrase.as_deref())
                     .map_err(|e| failed("cannot send Verification Phrase", e))?;
             }
             Ok(())
@@ -296,7 +296,7 @@ impl HelperPrompter {
                 Ok(n) => Self::take(chunk.get(..*n).unwrap_or_default(), &mut pin),
                 Err(_) => Ok(Chunk::Partial),
             };
-            sp_secmem::wipe(&mut chunk);
+            sereno_secmem::wipe(&mut chunk);
             match (read, step?) {
                 (Err(e), _) if e.kind() == io::ErrorKind::Interrupted => {}
                 (Err(e), _) => return Err(failed("cannot read the helper's answer", e)),

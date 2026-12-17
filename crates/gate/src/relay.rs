@@ -16,7 +16,7 @@ use std::cell::Cell;
 use std::io::BufReader;
 use std::os::unix::net::UnixStream;
 
-use sp_assuan::{
+use sereno_assuan::{
     AgentClient, Error, ErrorCode, Line, LineReader, LineWriter, Outcome, ParseError, Source,
 };
 
@@ -53,7 +53,10 @@ pub(crate) fn run(
             // libassuan ignores comments without answering.
             Ok(Some(Line::Comment(_))) => continue,
             Ok(Some(_)) => {
-                peer_out.err(ErrorCode::new(SOURCE, sp_assuan::Code::ASS_UNEXPECTED_CMD))?;
+                peer_out.err(ErrorCode::new(
+                    SOURCE,
+                    sereno_assuan::Code::ASS_UNEXPECTED_CMD,
+                ))?;
                 continue;
             }
             Ok(None) => return Ok(()),

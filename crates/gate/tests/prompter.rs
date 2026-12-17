@@ -1,5 +1,5 @@
 //! The PIN prompt helper as the Gate runs it: a separate process, a clean environment, a pipe.
-//! The helper here is a shell script that stands in for `sp-pin-prompt`.
+//! The helper here is a shell script that stands in for `sereno-pin-prompt`.
 #![allow(
     clippy::assert_is_empty,
     clippy::doc_markdown,
@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use common::{TempDir, process_alive, wait_for};
-use sp_gate::{
+use sereno_gate::{
     DisplayEnv, GatedOperation, HelperPrompter, Keygrip, PinPromptError, PinPrompter, PinRequest,
     PinVerdict, ProcFs,
 };

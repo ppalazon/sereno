@@ -4,17 +4,17 @@ This guide takes one user on one X11 machine from a source checkout to `git comm
 
 Legend: **[safe]** changes nothing outside the build directory. **[session]** stops or replaces something in your running session.
 
-What has run: the release build, the flag parsing, the Verification Phrase options and the refusal without user namespaces ran on a host that refuses user namespaces. On the same host, the scenarios of "Verify it worked" steps 1 to 5 ran against the `sp-gate` program with its launcher swapped for one that starts the agent without namespaces, and against a Gate in the test process. The following have not run: starting the Gate with real namespaces (steps 3 and 5), the `systemctl` commands, and `journalctl --user -t sp-gate`. Whoever first runs them on a host that allows user namespaces should report what differs.
+What has run: the release build, the flag parsing, the Verification Phrase options and the refusal without user namespaces ran on a host that refuses user namespaces. On the same host, the scenarios of "Verify it worked" steps 1 to 5 ran against the `sereno-gate` program with its launcher swapped for one that starts the agent without namespaces, and against a Gate in the test process. The following have not run: starting the Gate with real namespaces (steps 3 and 5), the `systemctl` commands, and `journalctl --user -t sereno-gate`. Whoever first runs them on a host that allows user namespaces should report what differs.
 
 ## Quick path
 
 ```bash
 cargo build --release                                              # 1
-install -m755 target/release/{sp-gate,sp-pinentry,sp-pin-prompt} ~/.local/bin/
+install -m755 target/release/{sereno-gate,sereno-pinentry,sereno-pin-prompt} ~/.local/bin/
 unshare --user --mount true && echo namespaces ok                  # 2
 gpgconf --kill gpg-agent                                           # 3
 echo no-autostart >> "${GNUPGHOME:-$HOME/.gnupg}/gpg.conf"         # 4
-sp-gate                                                            # 5, keep it running
+sereno-gate                                                            # 5, keep it running
 ```
 
 Then sign something in another terminal:
@@ -40,10 +40,10 @@ echo test > /tmp/m && gpg --sign --output /tmp/m.gpg /tmp/m
 
 ```bash
 cargo build --release
-install -m755 target/release/{sp-gate,sp-pinentry,sp-pin-prompt} ~/.local/bin/
+install -m755 target/release/{sereno-gate,sereno-pinentry,sereno-pin-prompt} ~/.local/bin/
 ```
 
-The three programs must sit in one directory. `sp-gate` looks for the other two next to itself, unless you pass `--pinentry-program` and `--pin-prompt-program`.
+The three programs must sit in one directory. `sereno-gate` looks for the other two next to itself, unless you pass `--pinentry-program` and `--pin-prompt-program`.
 
 If `mise` cannot isolate the Rust proxies on your host, run `export RUSTUP_TOOLCHAIN=1.100.1` first.
 
@@ -88,13 +88,13 @@ Without this line, `gpg` run while the Gate is down starts an ordinary agent on 
 Start it from the graphical session, so it inherits `DISPLAY` (and `XAUTHORITY`, when you have one). It fixes both for every dialog and ignores what clients send.
 
 ```bash
-sp-gate
+sereno-gate
 ```
 
 With every setting spelled out (these are the defaults):
 
 ```bash
-sp-gate \
+sereno-gate \
   --cache-ttl 8h \
   --session-idle-timeout 5m \
   --session-hard-cap 30m \
@@ -115,8 +115,8 @@ A DURATION is whole seconds, or a number with the unit `s`, `m`, `h` or `d` (`90
 | `--session-hard-cap DURATION` | `30m` | An Access Session ends this long after it began, however busy it was. Not shorter than the idle timeout. |
 | `--dialog-timeout DURATION` | `60s` | A dialog nobody answers for this long counts as cancelled, not as a wrong PIN. Applies to the passphrase dialog and the PIN prompt; the time starts again after each wrong PIN. |
 | `--journal-socket PATH` | `/run/systemd/journal/socket` | Where audit entries go (native journal protocol). |
-| `--pinentry-program PATH` | `sp-pinentry` next to `sp-gate` | The pinentry the agent starts. |
-| `--pin-prompt-program PATH` | `sp-pin-prompt` next to `sp-gate` | The Access PIN prompt. |
+| `--pinentry-program PATH` | `sereno-pinentry` next to `sereno-gate` | The pinentry the agent starts. |
+| `--pin-prompt-program PATH` | `sereno-pin-prompt` next to `sereno-gate` | The Access PIN prompt. |
 | `--verification-phrase=COMMAND` | off | Opt-in phrase from a command. See below. |
 | `--verification-phrase-fd N` | off | Opt-in phrase from an inherited descriptor, `N` at least 3. See below. |
 | `-h`, `--help` | | Print the usage text. |
@@ -130,7 +130,7 @@ The phrase is chosen each time the Gate starts and shown in every genuine dialog
 From a command. The Gate runs it directly, with no shell, once at startup:
 
 ```bash
-sp-gate '--verification-phrase=fortune -s'
+sereno-gate '--verification-phrase=fortune -s'
 ```
 
 Spaces separate arguments; single and double quotes group them; no expansion or redirection happens. Use a command that generates the phrase, never one that holds the phrase as an argument: arguments are visible to other programs of yours. Only standard output is read, at most 8 KiB within 2 seconds. Control and non-ASCII bytes are removed, whitespace is collapsed, and the phrase is cut to 200 printable ASCII characters.
@@ -138,12 +138,12 @@ Spaces separate arguments; single and double quotes group them; no expansion or 
 From a descriptor. For a fixed phrase, the Gate reads it from a descriptor it inherits and closes it:
 
 ```bash
-sp-gate --verification-phrase-fd 3 3< <(printf '%s\n' 'blue heron 42')
+sereno-gate --verification-phrase-fd 3 3< <(printf '%s\n' 'blue heron 42')
 ```
 
 The `printf` line is only an example and stays in your shell history. Prefer a command that reads your secret store. The two options exclude each other.
 
-If the command fails, times out or prints nothing, the Gate refuses to start (`sp-gate: Verification Phrase unavailable; refusing startup`). It does not start without the phrase.
+If the command fails, times out or prints nothing, the Gate refuses to start (`sereno-gate: Verification Phrase unavailable; refusing startup`). It does not start without the phrase.
 
 The phrase lives in locked memory and reaches the dialogs over private pipes. It is never on a command line, in a file or in an environment. Any X11 client can still capture the screen while the phrase is shown.
 
@@ -154,7 +154,7 @@ The phrase lives in locked memory and reaches the dialogs over private pipes. It
 3. Run it from a different program, for example another terminal. A dialog asks for the Access PIN only.
 4. Enter a wrong PIN from that second program. The same window stays open, shows "Wrong Access PIN. 2 attempts left." and empties the field. Enter two more wrong PINs. The third one is a Lockout: the window closes, the key leaves the cache, the PIN is discarded, a notification appears, and the next request asks for the Passphrase again. Wrong PINs count across dialogs: Escape or a timeout after a wrong PIN ends that dialog and the wrong PIN stays counted.
 5. Run `git commit -S -m test --allow-empty` twice from one shell. The second commit does not ask. The shell is the Requester, because `git` only starts `gpg`; the dialog still shows `git ← bash ← ...`.
-6. Read the audit trail: `journalctl --user -t sp-gate`. It lists allowed and denied key use, blocked commands, Lockouts and pastes, never a secret.
+6. Read the audit trail: `journalctl --user -t sereno-gate`. It lists allowed and denied key use, blocked commands, Lockouts and pastes, never a secret.
 
 In the passphrase field, Ctrl+V or Shift+Insert pastes from the clipboard (up to 256 bytes) and the dialog shows "Pasted N characters". F2 releases the keyboard and pointer grabs for a short time, so KeePassXC auto-type can reach the dialog.
 
@@ -162,7 +162,7 @@ In the passphrase field, Ctrl+V or Shift+Insert pastes from the clipboard (up to
 
 ### The Gate says user namespaces are unavailable
 
-**Symptom**: `sp-gate: unprivileged user namespaces are unavailable (...); refusing to start the agent without isolation`
+**Symptom**: `sereno-gate: unprivileged user namespaces are unavailable (...); refusing to start the agent without isolation`
 
 **Cause**: The kernel or a sandbox refuses `unshare(CLONE_NEWUSER | CLONE_NEWNS)`. One host that refused reported `No space left on device (os error 28)`, which `unshare --user --mount true` reproduced.
 
@@ -170,7 +170,7 @@ In the passphrase field, Ctrl+V or Shift+Insert pastes from the clipboard (up to
 
 ### Another agent listens on the socket
 
-**Symptom**: `sp-gate: another agent already listens on <path>`
+**Symptom**: `sereno-gate: another agent already listens on <path>`
 
 **Cause**: A real agent runs, often started by systemd socket activation.
 
@@ -186,19 +186,19 @@ In the passphrase field, Ctrl+V or Shift+Insert pastes from the clipboard (up to
 
 ### No runtime directory
 
-**Symptom**: `sp-gate: no runtime directory: XDG_RUNTIME_DIR is not set and none was configured`
+**Symptom**: `sereno-gate: no runtime directory: XDG_RUNTIME_DIR is not set and none was configured`
 
 **Fix**: set `XDG_RUNTIME_DIR` to a directory only you can read, such as `/run/user/$(id -u)`, and start the Gate again.
 
 ### The pinentry or the PIN prompt is missing
 
-**Symptom**: `sp-gate: no sp-pinentry next to <path>; build it or pass --pinentry-program` (and the same for `sp-pin-prompt`)
+**Symptom**: `sereno-gate: no sereno-pinentry next to <path>; build it or pass --pinentry-program` (and the same for `sereno-pin-prompt`)
 
 **Fix**: install all three programs into one directory (step 1), or pass the two flags.
 
 ### The Gate cannot write the audit journal
 
-**Symptom**: `sp-gate: cannot write the audit journal at <path>: ...`, printed once
+**Symptom**: `sereno-gate: cannot write the audit journal at <path>: ...`, printed once
 
 **Cause**: No journal socket at the path. Decisions are still enforced; they are not recorded.
 
@@ -228,6 +228,6 @@ Your keys and `GNUPGHOME` are not touched at any step.
 - `git` is never the Requester: the program that started it is. Two programs that both run `git` are two Requesters. The Gate recognises `git` only by the path of its executable (`/usr/bin/git`, `/bin/git`, `/usr/local/bin/git` and the `git-core` directories). A `git` installed elsewhere is its own Requester, so every commit asks for the Access PIN.
 - Restarting the Gate empties the cache and discards the Access PIN. The Passphrase is needed again.
 - The agent runs without a smart card daemon, without the loopback pinentry (so `gpg --pinentry-mode loopback` fails through the Gate) and with the SSH, extra and browser sockets unreachable. SSH keys served through `gpg-agent` and smart cards are not supported.
-- Isolation is partial. The agent runs in a private user and mount namespace, with a `tmpfs` over its socket directory so no host path leads to its socket. There are no bind mounts and no `pivot_root`: the agent sees your whole file system, and it receives `DISPLAY` and `XAUTHORITY` through its environment. A same-user process outside the namespace may still read the namespaced agent's memory, because the user namespace's owner holds all capabilities in it (open risk R1, an inference, not tested). The tests that start the agent in real namespaces skip on a host without user namespaces, so this isolation has not been verified by a passing run. See `.scratch/secure-pinentry/open-risks.md` (R1, R2).
+- Isolation is partial. The agent runs in a private user and mount namespace, with a `tmpfs` over its socket directory so no host path leads to its socket. There are no bind mounts and no `pivot_root`: the agent sees your whole file system, and it receives `DISPLAY` and `XAUTHORITY` through its environment. A same-user process outside the namespace may still read the namespaced agent's memory, because the user namespace's owner holds all capabilities in it (open risk R1, an inference, not tested). The tests that start the agent in real namespaces skip on a host without user namespaces, so this isolation has not been verified by a passing run. See `.scratch/sereno/open-risks.md` (R1, R2).
 - Keys without a passphrase are not protected by the Access PIN. The agent has no Cached Key for them, so the Gate forwards every signature and decryption with such a key. Protect the key with a passphrase to bring it under the Gate.
 - No screen-reader support.

@@ -15,10 +15,10 @@
 ## Answer
 
 - The Requester is resolved from `/proc` (`ProcFs::resolve`): the nearest non-GnuPG-client ancestor, identified by PID, start time and exe path (comm when the exe is unreadable). A broken or unreadable chain falls back to the connecting process and is marked weak (`Requester::is_weak`); `chain`/`describe` ("git ← bash ← kitty") are kept for ticket 10.
-- The first dialog (`sp-pinentry`) takes passphrase and PIN. The PIN is pending, becomes active through the relay's reply hook when the agent reports success for that key, and the trigger gets its Access Session at once. A wrong passphrase, cancel or abandoned unlock discards the pending PIN.
-- A second Requester is prompted by the `sp-pin-prompt` helper (bin in `crates/pinentry`, own process, hardened). The Gate compares with `SecretBuf::ct_eq`; the PIN lives only in locked memory. A wrong PIN fails only that request (ERR 67108951); there is no attempt counter yet.
+- The first dialog (`sereno-pinentry`) takes passphrase and PIN. The PIN is pending, becomes active through the relay's reply hook when the agent reports success for that key, and the trigger gets its Access Session at once. A wrong passphrase, cancel or abandoned unlock discards the pending PIN.
+- A second Requester is prompted by the `sereno-pin-prompt` helper (bin in `crates/pinentry`, own process, hardened). The Gate compares with `SecretBuf::ct_eq`; the PIN lives only in locked memory. A wrong PIN fails only that request (ERR 67108951); there is no attempt counter yet.
 - `AccessControl` is the `GateDecision`. Time comes from an injectable `Clock` (`ManualClock` in tests); `SessionTimings` holds 5 min idle and 30 min hard cap. The PIN ends with the cached key.
-- The relay answers `INQUIRE PINENTRY_LAUNCHED` itself and holds the agent's final OK/ERR until `completed` ran. A control socket `<runtime>/control` (crate `sp-control`) carries pending PINs to the pinentry; it only accepts the pid the agent announced.
+- The relay answers `INQUIRE PINENTRY_LAUNCHED` itself and holds the agent's final OK/ERR until `completed` ran. A control socket `<runtime>/control` (crate `sereno-control`) carries pending PINs to the pinentry; it only accepts the pid the agent announced.
 - Keys that share a passphrase are covered by the latest PIN; a cached key without a Gate PIN is flushed with `CLEAR_PASSPHRASE`; unprotected keys need no PIN.
 - Caveat: all tests use the unisolated agent launcher; behaviour inside the namespace sandbox is not verified.
 

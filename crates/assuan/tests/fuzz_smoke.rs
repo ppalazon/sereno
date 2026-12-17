@@ -1,9 +1,9 @@
 //! Bounded random and mutation run of the fuzz entry point.
 //!
 //! `cargo fuzz` is the real fuzzer (see the crate README). This test runs the
-//! same entry point (`sp_assuan::fuzzing::exercise`) on seeded, mutated
+//! same entry point (`sereno_assuan::fuzzing::exercise`) on seeded, mutated
 //! sessions so that every `cargo test` exercises it. Reproduce a failure with
-//! the printed seed and iteration; scale the run with `SP_ASSUAN_SMOKE_ITERS`.
+//! the printed seed and iteration; scale the run with `SERENO_ASSUAN_SMOKE_ITERS`.
 
 // Tests may panic: a failed expectation is the failure report.
 #![allow(
@@ -13,7 +13,7 @@
     clippy::panic
 )]
 
-use sp_assuan::fuzzing::exercise;
+use sereno_assuan::fuzzing::exercise;
 
 struct XorShift(u64);
 
@@ -111,7 +111,7 @@ fn mutate(rng: &mut XorShift, input: &mut Vec<u8>) {
 
 #[test]
 fn mutated_sessions_never_panic_or_break_invariants() {
-    let iterations: u64 = std::env::var("SP_ASSUAN_SMOKE_ITERS")
+    let iterations: u64 = std::env::var("SERENO_ASSUAN_SMOKE_ITERS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(20_000);

@@ -21,7 +21,7 @@ const SOURCE: Source = Source::PINENTRY;
 /// What `GETINFO` reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PinentryInfo {
-    /// Answer to `GETINFO flavor`, for example `sp`.
+    /// Answer to `GETINFO flavor`, for example `sereno`.
     pub flavor: String,
     /// Answer to `GETINFO version`.
     pub version: String,

@@ -13,13 +13,13 @@
 
 ## Answer
 
-- `sp-dialog` (X11 dialog) and `sp-pinentry` (Assuan pinentry over stdio) are built; `sp-gate` defaults `--pinentry-program` to the `sp-pinentry` next to it.
+- `sereno-dialog` (X11 dialog) and `sereno-pinentry` (Assuan pinentry over stdio) are built; `sereno-gate` defaults `--pinentry-program` to the `sereno-pinentry` next to it.
 - Keyboard and pointer grabs and input masking are verified under Xvfb, including a pixel-identical render test showing typed secrets never reach the screen.
 - The 60 s inactivity timeout counts as a cancel; tested only with a short timeout. Cancel gives gpg a clean "Operation cancelled" error.
 - No display, Wayland-only, and dialog failures return distinct Assuan errors (fail closed).
 - End to end with real gpg behind the Gate, real `CommandPolicy`, unisolated launcher: sign succeeds after typing the passphrase into the real dialog; cancel fails cleanly.
 - F2 yields both grabs for a timeout so auto-type can work, then re-grabs; key events with `send_event` are ignored in the dialog.
-- The shipping `sp-pinentry` binary has no scripted provider; it exists only behind a feature enabled by the crate's own dev-dependency.
+- The shipping `sereno-pinentry` binary has no scripted provider; it exists only behind a feature enabled by the crate's own dev-dependency.
 
 ## Comments
 

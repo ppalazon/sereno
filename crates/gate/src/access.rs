@@ -53,7 +53,7 @@
 //!
 //! # Where the PIN lives
 //!
-//! Only in [`SecretBuf`](sp_secmem::SecretBuf)s: locked, excluded from dumps, zeroed on drop. It
+//! Only in [`SecretBuf`](sereno_secmem::SecretBuf)s: locked, excluded from dumps, zeroed on drop. It
 //! reaches the Gate on a pipe from the helper and over the control socket from the pinentry,
 //! never in a file, an argument or the environment.
 
@@ -62,9 +62,9 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use sp_assuan::{Code, ErrorCode, Outcome, Source};
-use sp_control::{FrameError, Keygrip, PinVerdict, Reply};
-use sp_secmem::SecretBuf;
+use sereno_assuan::{Code, ErrorCode, Outcome, Source};
+use sereno_control::{FrameError, Keygrip, PinVerdict, Reply};
+use sereno_secmem::SecretBuf;
 
 use crate::agent::AgentLink;
 use crate::audit::{Audit, AuditEvent, NoAudit};
@@ -133,7 +133,7 @@ pub struct PinRequest<'a> {
     /// Which key.
     pub keygrip: &'a Keygrip,
     /// Nonsecret context, shared with the passphrase dialog.
-    pub context: Option<&'a sp_control::DialogContext>,
+    pub context: Option<&'a sereno_control::DialogContext>,
 }
 
 /// Why the prompt gave no PIN.
@@ -192,7 +192,7 @@ struct State {
     pending: HashMap<Keygrip, SecretBuf>,
     /// The pinentries the agent started for requests in flight, by pid.
     launched: HashMap<u32, Keygrip>,
-    contexts: HashMap<u32, sp_control::DialogContext>,
+    contexts: HashMap<u32, sereno_control::DialogContext>,
     /// Who each of those requests is for, as the audit log names them.
     requesters: HashMap<u32, String>,
     /// Keys with no record that a request is unlocking now.
@@ -402,8 +402,8 @@ impl AccessControl {
         state.purge(now);
     }
 
-    fn context(&self, request: &GatedRequest, keygrip: &Keygrip) -> sp_control::DialogContext {
-        let mut context = sp_control::DialogContext {
+    fn context(&self, request: &GatedRequest, keygrip: &Keygrip) -> sereno_control::DialogContext {
+        let mut context = sereno_control::DialogContext {
             requester: request.requester.describe(),
             weak: request.requester.is_weak(),
             operation: request.operation.as_str().into(),
@@ -833,20 +833,20 @@ impl GateDecision for AccessControl {
         let mut kind = [0];
         if rustix::net::recv(&stream, &mut kind, rustix::net::RecvFlags::PEEK)
             .is_ok_and(|(n, _)| n == 1)
-            && kind[0] == sp_control::PHRASE_REQUEST
+            && kind[0] == sereno_control::PHRASE_REQUEST
         {
             let authorized = self.agent.get().is_some_and(|agent| {
                 self.procfs.parent(peer.pid) == Some(agent.pid())
                     && lock(&self.state).launched.contains_key(&peer.pid)
             });
             if authorized {
-                let _ = sp_control::write_phrase(&mut stream, self.phrase.as_deref());
+                let _ = sereno_control::write_phrase(&mut stream, self.phrase.as_deref());
             }
             return;
         }
         let reply = self.take_pending_pin(peer.pid, &mut stream);
         if let Some(reply) = reply {
-            let _ = sp_control::write_reply(&mut stream, reply);
+            let _ = sereno_control::write_reply(&mut stream, reply);
         }
     }
 }
@@ -855,7 +855,7 @@ impl AccessControl {
     /// Writes the paste the pinentry with process ID `pid` reports to the audit log. Only a notice
     /// for the key of its own request counts.
     fn take_paste_notice(&self, pid: u32, expected: &Keygrip, stream: &mut UnixStream) -> Reply {
-        match sp_control::read_paste_notice(stream) {
+        match sereno_control::read_paste_notice(stream) {
             Ok(keygrip) if keygrip == *expected => {}
             Ok(_) => return Reply::Rejected,
             Err(FrameError::Malformed | FrameError::Io(_)) => return Reply::Invalid,
@@ -889,12 +889,12 @@ impl AccessControl {
         let peeked = rustix::net::recv(&*stream, &mut kind, rustix::net::RecvFlags::PEEK)
             .ok()?
             .0;
-        if peeked == 1 && kind[0] == sp_control::PASTE_NOTICE {
+        if peeked == 1 && kind[0] == sereno_control::PASTE_NOTICE {
             return Some(self.take_paste_notice(pid, &expected, stream));
         }
-        if peeked == 1 && kind[0] == sp_control::CONTEXT_REQUEST {
+        if peeked == 1 && kind[0] == sereno_control::CONTEXT_REQUEST {
             use std::io::Read;
-            let mut frame = [0; sp_control::KEYGRIP_FRAME_LEN];
+            let mut frame = [0; sereno_control::KEYGRIP_FRAME_LEN];
             stream.read_exact(&mut frame).ok()?;
             if Keygrip::parse(&frame[1..]).as_ref() != Some(&expected) {
                 return Some(Reply::Rejected);
@@ -907,7 +907,7 @@ impl AccessControl {
             }
             return None;
         }
-        let pending = match sp_control::read_pending_pin(stream) {
+        let pending = match sereno_control::read_pending_pin(stream) {
             Ok(pending) => pending,
             Err(FrameError::Malformed) => return Some(Reply::Invalid),
             Err(FrameError::NoMemory) => return Some(Reply::Failed),

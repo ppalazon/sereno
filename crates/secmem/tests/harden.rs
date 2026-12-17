@@ -1,7 +1,7 @@
 //! Multi-process tests for `harden_process` and `SecretBuf` locking limits.
 //!
 //! The test binary re-executes itself as a helper child (`helper_child`, selected by the
-//! `SP_SECMEM_HELPER` environment variable). Hardening is process-wide and irreversible, so it
+//! `SERENO_SECMEM_HELPER` environment variable). Hardening is process-wide and irreversible, so it
 //! is only ever applied to a child, never to the test process.
 //!
 //! Ptrace model: the child is a descendant of the test process, so Yama
@@ -16,10 +16,10 @@ use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::FileExt;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
-use sp_secmem::{ErrorKind, SecretBuf, harden_process};
+use sereno_secmem::{ErrorKind, SecretBuf, harden_process};
 
-const MODE_VAR: &str = "SP_SECMEM_HELPER";
-const MARKER_VAR: &str = "SP_SECMEM_ENV_MARKER";
+const MODE_VAR: &str = "SERENO_SECMEM_HELPER";
+const MARKER_VAR: &str = "SERENO_SECMEM_ENV_MARKER";
 const MARKER_ENV: &str = "environ-marker-7c1f3a";
 const MARKER_MEM: &[u8] = b"memory-marker-5e9d02b4";
 

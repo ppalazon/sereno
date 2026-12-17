@@ -20,9 +20,9 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use sp_dialog::testing::Xvfb;
+use sereno_dialog::testing::Xvfb;
 
-const BIN: &str = env!("CARGO_BIN_EXE_sp-pin-prompt");
+const BIN: &str = env!("CARGO_BIN_EXE_sereno-pin-prompt");
 const GRIP: &str = "D1B10964EEF440C171B08245F67E9240C4DDD145";
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -42,7 +42,7 @@ fn arguments() -> Vec<&'static str> {
 fn scripted(script: &str, verdicts: &str, args: &[&str]) -> (Output, String) {
     static COUNTER: AtomicU32 = AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "sp-prompt-{}-{}",
+        "sereno-prompt-{}-{}",
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
@@ -53,8 +53,8 @@ fn scripted(script: &str, verdicts: &str, args: &[&str]) -> (Output, String) {
     let mut child = Command::new(BIN)
         .args(args)
         .env_clear()
-        .env("SP_PIN_PROMPT_TEST_SCRIPT", &script_path)
-        .env("SP_PINENTRY_TEST_LOG", &log)
+        .env("SERENO_PIN_PROMPT_TEST_SCRIPT", &script_path)
+        .env("SERENO_PINENTRY_TEST_LOG", &log)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -80,7 +80,7 @@ fn the_helper_blocks_new_file_network_exec_ptrace_and_other_reads() {
             .args(arguments())
             .env_clear()
             .env("DISPLAY", xvfb.display())
-            .env("SP_PIN_PROMPT_SECCOMP_PROBE", probe)
+            .env("SERENO_PIN_PROMPT_SECCOMP_PROBE", probe)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -102,7 +102,7 @@ fn the_helper_blocks_new_file_network_exec_ptrace_and_other_reads() {
 
 #[test]
 fn helper_reads_nonsecret_context_from_stdin() {
-    let dir = std::env::temp_dir().join(format!("sp-context-helper-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("sereno-context-helper-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let script = dir.join("script");
     let log = dir.join("log");
@@ -111,13 +111,13 @@ fn helper_reads_nonsecret_context_from_stdin() {
         .args(arguments())
         .arg("--context-stdin")
         .env_clear()
-        .env("SP_PIN_PROMPT_TEST_SCRIPT", &script)
-        .env("SP_PINENTRY_TEST_LOG", &log)
+        .env("SERENO_PIN_PROMPT_TEST_SCRIPT", &script)
+        .env("SERENO_PINENTRY_TEST_LOG", &log)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let context = sp_control::DialogContext {
+    let context = sereno_control::DialogContext {
         requester: "git\n\u{202e} ← bash".into(),
         weak: true,
         operation: "decrypt".into(),
@@ -209,16 +209,16 @@ fn a_wrong_pin_keeps_the_same_dialog_open_and_says_how_many_attempts_are_left() 
     // Every PIN went out, one line each, and the helper compared nothing itself.
     assert_eq!(out.stdout, b"0000\n1111\n4321\n");
     // One dialog for the three tries, and each refusal shown in it.
-    assert_eq!(log.matches("sp-pin-prompt Form").count(), 1, "{log}");
+    assert_eq!(log.matches("sereno-pin-prompt Form").count(), 1, "{log}");
     let rejected: Vec<&str> = log
         .lines()
-        .filter(|line| line.starts_with("rejected sp-pin-prompt: "))
+        .filter(|line| line.starts_with("rejected sereno-pin-prompt: "))
         .collect();
     assert_eq!(
         rejected,
         [
-            "rejected sp-pin-prompt: Wrong Access PIN. 2 attempts left.",
-            "rejected sp-pin-prompt: Wrong Access PIN. 1 attempt left.",
+            "rejected sereno-pin-prompt: Wrong Access PIN. 2 attempts left.",
+            "rejected sereno-pin-prompt: Wrong Access PIN. 1 attempt left.",
         ]
     );
     assert!(
@@ -336,17 +336,13 @@ fn the_real_dialog_takes_four_digits() {
     let xvfb = Xvfb::start();
     let mut child = real_dialog(xvfb.display());
     let x = xvfb.connect();
-    x.find_window("Secure Pinentry", WAIT)
-        .expect("the dialog opens");
+    x.find_window("Sereno", WAIT).expect("the dialog opens");
     assert!(x.wait_until_keyboard_is_grabbed(WAIT));
     x.type_text("12");
     x.press_enter();
     // Too short: the dialog stays and waits.
     std::thread::sleep(Duration::from_millis(300));
-    assert!(
-        x.window_exists("Secure Pinentry"),
-        "two digits are not a PIN"
-    );
+    assert!(x.window_exists("Sereno"), "two digits are not a PIN");
     x.type_text("x3456");
     x.press_enter();
     child
@@ -372,9 +368,7 @@ fn a_wrong_pin_keeps_the_real_dialog_open_under_the_syscall_filter() {
     let xvfb = Xvfb::start();
     let mut child = real_dialog(xvfb.display());
     let x = xvfb.connect();
-    let window = x
-        .find_window("Secure Pinentry", WAIT)
-        .expect("the dialog opens");
+    let window = x.find_window("Sereno", WAIT).expect("the dialog opens");
     assert!(x.wait_until_keyboard_is_grabbed(WAIT));
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
@@ -388,7 +382,7 @@ fn a_wrong_pin_keeps_the_real_dialog_open_under_the_syscall_filter() {
         stdin.write_all(verdict.as_bytes()).unwrap();
         // Still the same window, still holding the keyboard.
         std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(x.find_window("Secure Pinentry", WAIT), Some(window));
+        assert_eq!(x.find_window("Sereno", WAIT), Some(window));
         assert!(x.wait_until_keyboard_is_grabbed(WAIT));
         assert!(
             child.try_wait().unwrap().is_none(),
@@ -403,7 +397,7 @@ fn a_wrong_pin_keeps_the_real_dialog_open_under_the_syscall_filter() {
     stdin.write_all(b"accepted\n").unwrap();
     let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(0));
-    assert!(!x.window_exists("Secure Pinentry"));
+    assert!(!x.window_exists("Sereno"));
 }
 
 #[test]
@@ -411,8 +405,7 @@ fn the_real_dialog_fails_closed_when_the_gate_goes_away_after_a_pin() {
     let xvfb = Xvfb::start();
     let mut child = real_dialog(xvfb.display());
     let x = xvfb.connect();
-    x.find_window("Secure Pinentry", WAIT)
-        .expect("the dialog opens");
+    x.find_window("Sereno", WAIT).expect("the dialog opens");
     assert!(x.wait_until_keyboard_is_grabbed(WAIT));
     x.type_text("1111");
     x.press_enter();
@@ -420,7 +413,7 @@ fn the_real_dialog_fails_closed_when_the_gate_goes_away_after_a_pin() {
     drop(child.stdin.take());
     let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(3));
-    assert!(!x.window_exists("Secure Pinentry"));
+    assert!(!x.window_exists("Sereno"));
 }
 
 #[test]
@@ -428,8 +421,7 @@ fn escape_in_the_real_dialog_is_a_cancel() {
     let xvfb = Xvfb::start();
     let child = real_dialog(xvfb.display());
     let x = xvfb.connect();
-    x.find_window("Secure Pinentry", WAIT)
-        .expect("the dialog opens");
+    x.find_window("Sereno", WAIT).expect("the dialog opens");
     assert!(x.wait_until_keyboard_is_grabbed(WAIT));
     x.type_text("12");
     x.press_escape();

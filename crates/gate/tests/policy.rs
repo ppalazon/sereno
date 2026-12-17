@@ -20,7 +20,7 @@ use std::process::{Child, Command as Process, Stdio};
 use std::sync::{Arc, Mutex};
 
 use common::{Client, Launcher, RunningGate, TestHome, process_alive, skipped, text};
-use sp_gate::{
+use sereno_gate::{
     Command, CommandPolicy, DisplayEnv, GateDecision, GatedOperation, GatedRequest, Policy, Verdict,
 };
 
@@ -702,7 +702,10 @@ impl GateDecision for DenyDecrypt {
         match request.operation {
             GatedOperation::Sign => Verdict::Forward,
             GatedOperation::Decrypt => Verdict::DenyWith(
-                sp_assuan::ErrorCode::new(sp_assuan::Source::GPG_AGENT, sp_assuan::Code::FORBIDDEN),
+                sereno_assuan::ErrorCode::new(
+                    sereno_assuan::Source::GPG_AGENT,
+                    sereno_assuan::Code::FORBIDDEN,
+                ),
                 "Access PIN required",
             ),
         }
@@ -761,9 +764,9 @@ fn the_display_check_comes_before_the_gate_decision() {
 fn session_options_never_reach_the_agent() {
     let policy = CommandPolicy::new(DisplayEnv::none());
     let pid = std::process::id();
-    let peer = sp_gate::Peer {
-        cred: sp_gate::PeerCred { pid, uid: 0 },
-        requester: sp_gate::ProcFs::default().resolve(pid),
+    let peer = sereno_gate::Peer {
+        cred: sereno_gate::PeerCred { pid, uid: 0 },
+        requester: sereno_gate::ProcFs::default().resolve(pid),
     };
     let mut session = policy.open_session(&peer);
     let mut check = |params: &[u8]| {

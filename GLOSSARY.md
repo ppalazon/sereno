@@ -1,4 +1,6 @@
-# Secure Pinentry
+# Sereno
+
+Named after the *sereno*, the Spanish night watchman who held the street-door keys and let residents in.
 
 A passphrase-entry and key-use authorization system for GnuPG on X11. It tells the user who is asking for a private key and why, and it requires an extra check each time a different program wants to use a cached key.
 

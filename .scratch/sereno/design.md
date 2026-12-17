@@ -1,4 +1,4 @@
-# Secure Pinentry: design and plan
+# Sereno: design and plan
 
 Terms follow `GLOSSARY.md`. The architecture decision is in `docs/adr/0001-gate-in-front-of-gpg-agent.md`.
 
@@ -55,7 +55,7 @@ Rust 1.100.1 (pinned in `mise.toml`). `x11rb` plus a small bundled-font rasteriz
 
 Each step ships with tests and leaves the tree green.
 
-1. **Scaffold.** Cargo workspace under `crates/` with packages `sp-assuan`, `sp-secmem`, `sp-dialog`, `sp-pinentry` and `sp-gate` (the `sp-` prefix avoids clashing with the system `pinentry` binary); `clippy` and `rustfmt` config; `unsafe` forbidden except in `secmem` and syscall wrappers.
+1. **Scaffold.** Cargo workspace under `crates/` with packages `sereno-assuan`, `sereno-secmem`, `sereno-dialog`, `sereno-pinentry` and `sereno-gate` (the `sereno-` prefix avoids clashing with the system `pinentry` binary); `clippy` and `rustfmt` config; `unsafe` forbidden except in `secmem` and syscall wrappers.
 2. **`assuan`.** Line parser and responder with percent-escaping, the pinentry command subset, and the proxy-side client. Fuzz target and malformed-input tests.
 3. **`secmem`.** Locked, zero-on-drop buffers; `RLIMIT_CORE=0`; `PR_SET_DUMPABLE=0`. Test that a non-dumpable process refuses same-user `/proc/<pid>/mem` reads.
 4. **`dialog`.** X11 window with keyboard and pointer grab, masked input, Requester and key info layout, paste policy, **Verification Phrase** line. Tested against a headless X server.

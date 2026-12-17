@@ -10,7 +10,7 @@
 
 use std::io::Cursor;
 
-use sp_assuan::{
+use sereno_assuan::{
     Code, Error, ErrorCode, Line, LineReader, LineWriter, MAX_LINE_LEN, ParseError, Source,
     unescape, unescape_text,
 };

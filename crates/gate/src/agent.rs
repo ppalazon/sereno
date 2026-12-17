@@ -7,8 +7,8 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use sp_assuan::{AgentClient, Outcome};
-use sp_control::Keygrip;
+use sereno_assuan::{AgentClient, Outcome};
+use sereno_control::Keygrip;
 
 use crate::Error;
 use crate::sys::{self, Isolation, SpawnError, SpawnRequest};
@@ -177,7 +177,7 @@ impl AgentLink {
 
     fn connect(
         &self,
-    ) -> Result<AgentClient<std::io::BufReader<UnixStream>, UnixStream>, sp_assuan::Error> {
+    ) -> Result<AgentClient<std::io::BufReader<UnixStream>, UnixStream>, sereno_assuan::Error> {
         // A full Unix listener backlog must fail immediately rather than block connect.
         let socket = rustix::net::socket_with(
             rustix::net::AddressFamily::UNIX,
@@ -205,7 +205,7 @@ impl AgentLink {
     }
 
     /// `KEYINFO` for `keygrip`. `Ok(None)` when the agent does not know the key.
-    pub fn key_info(&self, keygrip: &Keygrip) -> Result<Option<KeyInfo>, sp_assuan::Error> {
+    pub fn key_info(&self, keygrip: &Keygrip) -> Result<Option<KeyInfo>, sereno_assuan::Error> {
         let mut client = self.connect()?;
         let reply = client.request("KEYINFO", keygrip.as_str().as_bytes())?;
         match reply.outcome {
@@ -226,7 +226,7 @@ impl AgentLink {
                     protected: protection != b"C",
                 })
             })
-            .ok_or(sp_assuan::Error::UnexpectedLine)?;
+            .ok_or(sereno_assuan::Error::UnexpectedLine)?;
         Ok(Some(info))
     }
 
@@ -236,7 +236,7 @@ impl AgentLink {
     ///
     /// `RELOADAGENT` is no substitute: it re-reads the configuration and drops the agent's command
     /// line (pinentry program, no loopback, cache lifetimes).
-    pub fn clear_passphrase(&self, keygrip: &Keygrip) -> Result<(), sp_assuan::Error> {
+    pub fn clear_passphrase(&self, keygrip: &Keygrip) -> Result<(), sereno_assuan::Error> {
         let mut client = self.connect()?;
         let params = format!("--mode=normal {keygrip}");
         match client
@@ -244,7 +244,7 @@ impl AgentLink {
             .outcome
         {
             Outcome::Ok => Ok(()),
-            Outcome::Err(code) => Err(sp_assuan::Error::Refused(code)),
+            Outcome::Err(code) => Err(sereno_assuan::Error::Refused(code)),
         }
     }
 }

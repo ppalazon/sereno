@@ -3,7 +3,7 @@
 
 use std::process::Command;
 
-const BIN: &str = env!("CARGO_BIN_EXE_sp-gate");
+const BIN: &str = env!("CARGO_BIN_EXE_sereno-gate");
 
 #[test]
 fn invalid_timing_values_fail_before_startup() {
@@ -28,7 +28,7 @@ fn invalid_timing_values_fail_before_startup() {
             assert!(!out.status.success(), "{flag} {value}");
             let error = String::from_utf8_lossy(&out.stderr);
             assert!(
-                error.starts_with(&format!("sp-gate: {flag}:")),
+                error.starts_with(&format!("sereno-gate: {flag}:")),
                 "{flag} {value}: {error}"
             );
         }
@@ -40,7 +40,7 @@ fn invalid_timing_values_fail_before_startup() {
     assert!(!out.status.success());
     assert!(
         String::from_utf8_lossy(&out.stderr)
-            .starts_with("sp-gate: invalid configuration: the session hard cap")
+            .starts_with("sereno-gate: invalid configuration: the session hard cap")
     );
 }
 

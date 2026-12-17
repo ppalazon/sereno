@@ -25,28 +25,28 @@
 //! * [`LineReader`] and [`LineWriter`]: bounded framing over `BufRead` and
 //!   `Write`. A reader skips an over-long line and stays in sync.
 //! * [`ErrorCode`]: gpg-error values (`source << 24 | code`) for `ERR` lines.
-//! * [`PinentryServer`]: the pinentry side, used by `sp-pinentry`. Implement
+//! * [`PinentryServer`]: the pinentry side, used by `sereno-pinentry`. Implement
 //!   [`PinentryHandler`] to show the dialogs.
-//! * [`AgentClient`]: the Gate side, used by `sp-gate`'s relay. [`AgentClient::transact`]
+//! * [`AgentClient`]: the Gate side, used by `sereno-gate`'s relay. [`AgentClient::transact`]
 //!   forwards one command and relays every reply line; `INQUIRE` goes through
 //!   [`InquiryAnswer`].
 //!
 //! # Relaying a client's command (Gate sketch)
 //!
 //! ```no_run
-//! use sp_assuan::{AgentClient, Line, LineReader, LineWriter, Outcome};
+//! use sereno_assuan::{AgentClient, Line, LineReader, LineWriter, Outcome};
 //! # fn relay(
 //! #     agent: &mut AgentClient<std::io::BufReader<std::os::unix::net::UnixStream>, std::os::unix::net::UnixStream>,
 //! #     peer_in: &mut LineReader<std::io::BufReader<std::os::unix::net::UnixStream>>,
 //! #     peer_out: &mut LineWriter<std::os::unix::net::UnixStream>,
-//! # ) -> Result<(), sp_assuan::Error> {
+//! # ) -> Result<(), sereno_assuan::Error> {
 //! // `command` was read from the peer with `peer_in.read_line()` and passed the policy.
 //! let command = Line::Command { name: "GETINFO", params: b"version" };
 //! let outcome = agent.transact(
 //!     &command,
 //!     |reply| peer_out.write_line(reply),
 //!     |answer| loop {
-//!         let line = peer_in.read_line()?.ok_or(sp_assuan::Error::UnexpectedEof)?;
+//!         let line = peer_in.read_line()?.ok_or(sereno_assuan::Error::UnexpectedEof)?;
 //!         answer.forward(&line)?;
 //!         if matches!(line, Line::End | Line::Cancel) {
 //!             return Ok(());

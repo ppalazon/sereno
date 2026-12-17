@@ -14,7 +14,7 @@
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
-use sp_secmem::{SecretBuf, wipe};
+use sereno_secmem::{SecretBuf, wipe};
 use x11rb::NONE;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{

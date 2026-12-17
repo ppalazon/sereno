@@ -9,7 +9,7 @@
 //!
 //! [`Journal`] writes each event to the systemd journal with the native protocol: one datagram per
 //! event on `/run/systemd/journal/socket`. `journald` stores it in the journal of the sending
-//! user, so `journalctl --user -t sp-gate` shows it. The protocol needs no library, and tests
+//! user, so `journalctl --user -t sereno-gate` shows it. The protocol needs no library, and tests
 //! redirect the socket ([`Journal::at`]).
 //!
 //! Recording never blocks a decision for long and never fails one: an entry that cannot be written
@@ -25,15 +25,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use sp_assuan::ErrorCode;
-use sp_control::Keygrip;
+use sereno_assuan::ErrorCode;
+use sereno_control::Keygrip;
 
 use crate::command_policy::GatedOperation;
 
 /// The socket `journald` listens on for the native protocol.
 pub const JOURNAL_SOCKET: &str = "/run/systemd/journal/socket";
 /// The identifier the entries carry (`journalctl -t`).
-pub const IDENTIFIER: &str = "sp-gate";
+pub const IDENTIFIER: &str = "sereno-gate";
 
 /// The longest value written for a field. Longer text is cut.
 const MAX_VALUE_CHARS: usize = 200;
@@ -102,7 +102,7 @@ pub enum AuditEvent {
 }
 
 impl AuditEvent {
-    /// The `SP_EVENT` field.
+    /// The `SERENO_EVENT` field.
     fn kind(&self) -> &'static str {
         match self {
             Self::Allowed { .. } => "allowed",
@@ -127,7 +127,7 @@ impl AuditEvent {
         let mut fields = vec![
             ("PRIORITY", self.priority().to_owned()),
             ("SYSLOG_IDENTIFIER", IDENTIFIER.to_owned()),
-            ("SP_EVENT", self.kind().to_owned()),
+            ("SERENO_EVENT", self.kind().to_owned()),
         ];
         let mut add = |name: &'static str, value: &str| fields.push((name, safe(value)));
         let message;
@@ -142,9 +142,9 @@ impl AuditEvent {
                     operation.as_str(),
                     key_text(keygrip.as_ref())
                 );
-                add("SP_REQUESTER", requester);
-                add("SP_OPERATION", operation.as_str());
-                add("SP_KEYGRIP", &key_text(keygrip.as_ref()));
+                add("SERENO_REQUESTER", requester);
+                add("SERENO_OPERATION", operation.as_str());
+                add("SERENO_KEYGRIP", &key_text(keygrip.as_ref()));
             }
             Self::Denied {
                 requester,
@@ -159,11 +159,11 @@ impl AuditEvent {
                     operation.as_str(),
                     key_text(keygrip.as_ref())
                 );
-                add("SP_REQUESTER", requester);
-                add("SP_OPERATION", operation.as_str());
-                add("SP_KEYGRIP", &key_text(keygrip.as_ref()));
-                add("SP_ERROR_CODE", &code.raw().to_string());
-                add("SP_REASON", &why);
+                add("SERENO_REQUESTER", requester);
+                add("SERENO_OPERATION", operation.as_str());
+                add("SERENO_KEYGRIP", &key_text(keygrip.as_ref()));
+                add("SERENO_ERROR_CODE", &code.raw().to_string());
+                add("SERENO_REASON", &why);
             }
             Self::Blocked {
                 requester,
@@ -179,22 +179,22 @@ impl AuditEvent {
                     Blocked::Dropped => "dropped",
                 };
                 message = format!("blocked {target} from {requester}: {result}");
-                add("SP_REQUESTER", requester);
-                add("SP_COMMAND", command);
+                add("SERENO_REQUESTER", requester);
+                add("SERENO_COMMAND", command);
                 if let Some(option) = option {
-                    add("SP_OPTION", option);
+                    add("SERENO_OPTION", option);
                 }
-                add("SP_ACTION", result);
+                add("SERENO_ACTION", result);
                 if let Blocked::Refused(code) = action {
-                    add("SP_ERROR_CODE", &code.raw().to_string());
+                    add("SERENO_ERROR_CODE", &code.raw().to_string());
                 }
             }
             Self::Lockout { requester, keygrip } => {
                 message = format!(
                     "lockout after three wrong Access PINs for key {keygrip}, the last by {requester}"
                 );
-                add("SP_REQUESTER", requester);
-                add("SP_KEYGRIP", keygrip.as_str());
+                add("SERENO_REQUESTER", requester);
+                add("SERENO_KEYGRIP", keygrip.as_str());
             }
             Self::Paste { requester, keygrip } => {
                 message = format!(
@@ -204,9 +204,9 @@ impl AuditEvent {
                         .map_or_else(String::new, |who| format!(" requested by {who}"))
                 );
                 if let Some(requester) = requester {
-                    add("SP_REQUESTER", requester);
+                    add("SERENO_REQUESTER", requester);
                 }
-                add("SP_KEYGRIP", keygrip.as_str());
+                add("SERENO_KEYGRIP", keygrip.as_str());
             }
         }
         fields.push(("MESSAGE", safe(&message)));
@@ -220,7 +220,7 @@ fn key_text(keygrip: Option<&Keygrip>) -> String {
 
 /// `text` without control and invisible direction characters, cut to a bounded length.
 fn safe(text: &str) -> String {
-    sp_control::display_text(text)
+    sereno_control::display_text(text)
         .chars()
         .take(MAX_VALUE_CHARS)
         .collect()
@@ -292,7 +292,7 @@ impl Audit for Journal {
             Err(e) => {
                 if !self.failing.swap(true, Ordering::Relaxed) {
                     eprintln!(
-                        "sp-gate: cannot write the audit journal at {}: {e}",
+                        "sereno-gate: cannot write the audit journal at {}: {e}",
                         self.path.display()
                     );
                 }

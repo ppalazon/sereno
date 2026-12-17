@@ -11,7 +11,7 @@
 use std::io::{BufReader, Cursor};
 
 use proptest::prelude::*;
-use sp_assuan::{
+use sereno_assuan::{
     Error, Line, LineReader, LineWriter, MAX_LINE_LEN, ParseError, escape_data_into,
     escape_param_into, fuzzing, unescape, unescape_text,
 };

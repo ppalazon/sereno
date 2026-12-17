@@ -8,21 +8,21 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use sp_gate::{
+use sereno_gate::{
     AccessConfig, AccessControl, CommandPolicy, Gate, GateConfig, HelperPrompter, JOURNAL_SOCKET,
     Journal, NamespaceLauncher, NotifySend, SystemClock, parse_span,
 };
 
-const USAGE: &str = "usage: sp-gate [OPTIONS]\n\
+const USAGE: &str = "usage: sereno-gate [OPTIONS]\n\
 \n\
 The GnuPG home comes from GNUPGHOME. The agent socket is the standard one for that home.\n\
-The agent asks for passphrases through sp-pinentry, and a program that wants a Cached Key\n\
-is asked for the Access PIN through sp-pin-prompt. Both are found next to sp-gate unless the\n\
+The agent asks for passphrases through sereno-pinentry, and a program that wants a Cached Key\n\
+is asked for the Access PIN through sereno-pin-prompt. Both are found next to sereno-gate unless the\n\
 options below name others.\n\
 \n\
 Programs:\n\
-  --pinentry-program PATH     the pinentry the agent starts (default: sp-pinentry)\n\
-  --pin-prompt-program PATH   the Access PIN prompt (default: sp-pin-prompt)\n\
+  --pinentry-program PATH     the pinentry the agent starts (default: sereno-pinentry)\n\
+  --pin-prompt-program PATH   the Access PIN prompt (default: sereno-pin-prompt)\n\
 \n\
 Audit: every decision (key use allowed or denied, blocked command, Lockout, paste into the\n\
 passphrase dialog) is written to the systemd journal of the user, without secrets.\n\
@@ -52,7 +52,7 @@ It must be positive and at most 2147483647 seconds. Each option also takes --opt
     X11 screen capture can copy a displayed phrase.\n\
   -h, --help                      print this text";
 
-/// A program that must sit next to `sp-gate` unless a path was given. `GnuPG`'s own pinentry
+/// A program that must sit next to `sereno-gate` unless a path was given. `GnuPG`'s own pinentry
 /// (`/usr/bin/pinentry`, or whatever the home configures) would show an ordinary dialog outside the
 /// Gate's control, so the Gate refuses to start without one it can name.
 fn sibling(name: &str, option: &str) -> Result<PathBuf, String> {
@@ -174,8 +174,8 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Option<Options>, S
 
 fn main() -> ExitCode {
     // Before any secret exists, and before the agent inherits anything.
-    if let Err(e) = sp_secmem::harden_process() {
-        eprintln!("sp-gate: cannot harden the process: {e}");
+    if let Err(e) = sereno_secmem::harden_process() {
+        eprintln!("sereno-gate: cannot harden the process: {e}");
         return ExitCode::FAILURE;
     }
     let Options {
@@ -191,50 +191,50 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(e) => {
-            eprintln!("sp-gate: {e}\n{USAGE}");
+            eprintln!("sereno-gate: {e}\n{USAGE}");
             return ExitCode::FAILURE;
         }
     };
     let timeout = std::time::Duration::from_secs(2);
     let phrase = match (phrase_command, phrase_fd) {
         (Some(command), None) => {
-            sp_gate::verification_phrase::from_command(&command, timeout).map(Some)
+            sereno_gate::verification_phrase::from_command(&command, timeout).map(Some)
         }
-        (None, Some(fd)) => sp_gate::verification_phrase::from_fd(fd, timeout).map(Some),
+        (None, Some(fd)) => sereno_gate::verification_phrase::from_fd(fd, timeout).map(Some),
         _ => Ok(None),
     };
     let Ok(phrase) = phrase else {
-        eprintln!("sp-gate: Verification Phrase unavailable; refusing startup");
+        eprintln!("sereno-gate: Verification Phrase unavailable; refusing startup");
         return ExitCode::FAILURE;
     };
     let phrase = phrase.map(Arc::new);
     if config.pinentry_program.is_none() {
-        match sibling("sp-pinentry", "--pinentry-program") {
+        match sibling("sereno-pinentry", "--pinentry-program") {
             Ok(path) => config.pinentry_program = Some(path),
             Err(e) => {
-                eprintln!("sp-gate: {e}");
+                eprintln!("sereno-gate: {e}");
                 return ExitCode::FAILURE;
             }
         }
     }
     let pin_prompt_program = match pin_prompt_program
-        .map_or_else(|| sibling("sp-pin-prompt", "--pin-prompt-program"), Ok)
+        .map_or_else(|| sibling("sereno-pin-prompt", "--pin-prompt-program"), Ok)
     {
         Ok(path) => path,
         Err(e) => {
-            eprintln!("sp-gate: {e}");
+            eprintln!("sereno-gate: {e}");
             return ExitCode::FAILURE;
         }
     };
-    if let Err(e) = sp_gate::install_termination_handlers() {
-        eprintln!("sp-gate: cannot install signal handlers: {e}");
+    if let Err(e) = sereno_gate::install_termination_handlers() {
+        eprintln!("sereno-gate: cannot install signal handlers: {e}");
         return ExitCode::FAILURE;
     }
 
     let audit = match Journal::at(journal_socket) {
         Ok(journal) => Arc::new(journal),
         Err(e) => {
-            eprintln!("sp-gate: cannot open the audit journal: {e}");
+            eprintln!("sereno-gate: cannot open the audit journal: {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -261,14 +261,14 @@ fn main() -> ExitCode {
     let gate = match Gate::start(&config, &NamespaceLauncher, policy) {
         Ok(gate) => gate,
         Err(e) => {
-            eprintln!("sp-gate: {e}");
+            eprintln!("sereno-gate: {e}");
             return ExitCode::FAILURE;
         }
     };
     match gate.serve(&AtomicBool::new(false)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("sp-gate: {e}");
+            eprintln!("sereno-gate: {e}");
             ExitCode::FAILURE
         }
     }

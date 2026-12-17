@@ -4,26 +4,30 @@
     clippy::indexing_slicing,
     clippy::panic
 )]
-use sp_dialog::{Answer, Form, PromptError, PromptProvider};
-use sp_secmem::SecretBuf;
+use sereno_dialog::{Answer, Form, PromptError, PromptProvider};
+use sereno_secmem::SecretBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 const PHRASE: &[u8] = b"moonlit otter watches";
 const GRIP: &str = "D1B10964EEF440C171B08245F67E9240C4DDD145";
-fn context() -> sp_control::DialogContext {
-    sp_control::DialogContext {
+fn context() -> sereno_control::DialogContext {
+    sereno_control::DialogContext {
         requester: "git".into(),
         operation: "sign".into(),
         uid: "Alice <alice@example.org>".into(),
         fingerprint: "ABCDEF0123456789".into(),
         cache: "42 s left".into(),
-        ..sp_control::DialogContext::default()
+        ..sereno_control::DialogContext::default()
     }
 }
 struct Sink;
-impl sp_pinentry::PendingPinSink for Sink {
-    fn send(&mut self, _: &sp_control::Keygrip, _: &[u8]) -> Result<(), sp_control::SendError> {
+impl sereno_pinentry::PendingPinSink for Sink {
+    fn send(
+        &mut self,
+        _: &sereno_control::Keygrip,
+        _: &[u8],
+    ) -> Result<(), sereno_control::SendError> {
         Ok(())
     }
     fn verification_phrase(&mut self) -> std::io::Result<Option<SecretBuf>> {
@@ -56,10 +60,10 @@ impl PromptProvider for Observer {
 fn every_pinentry_question_has_the_phrase_but_assuan_never_does() {
     let input = format!("SETKEYINFO n/{GRIP}\nGETPIN\nCONFIRM\nMESSAGE\nBYE\n");
     let mut output = Vec::new();
-    sp_pinentry::serve_with(
+    sereno_pinentry::serve_with(
         input.as_bytes(),
         &mut output,
-        sp_pinentry::Prompter::new(Observer(0)).with_control(Sink),
+        sereno_pinentry::Prompter::new(Observer(0)).with_control(Sink),
     )
     .unwrap();
     assert!(output.windows(6).any(|s| s == b"D pass"));
@@ -69,32 +73,32 @@ fn every_pinentry_question_has_the_phrase_but_assuan_never_does() {
 fn real_passphrase_dialog_renders_the_phrase_received_from_private_control() {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
-    let path = std::env::temp_dir().join(format!("sp-phrase-control-{}", std::process::id()));
+    let path = std::env::temp_dir().join(format!("sereno-phrase-control-{}", std::process::id()));
     let listener = UnixListener::bind(&path).unwrap();
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let mut query = [0; 41];
         std::io::Read::read_exact(&mut stream, &mut query).unwrap();
-        assert_eq!(query[0], sp_control::CONTEXT_REQUEST);
+        assert_eq!(query[0], sereno_control::CONTEXT_REQUEST);
         context().write_to(&mut stream).unwrap();
         drop(stream);
         let (mut stream, _) = listener.accept().unwrap();
         let mut kind = [0];
         std::io::Read::read_exact(&mut stream, &mut kind).unwrap();
-        assert_eq!(kind, [sp_control::PHRASE_REQUEST]);
-        sp_control::write_phrase(&mut stream, Some(&SecretBuf::from_slice(PHRASE).unwrap()))
+        assert_eq!(kind, [sereno_control::PHRASE_REQUEST]);
+        sereno_control::write_phrase(&mut stream, Some(&SecretBuf::from_slice(PHRASE).unwrap()))
             .unwrap();
         drop(stream);
         let (mut stream, _) = listener.accept().unwrap();
-        let pin = sp_control::read_pending_pin(&mut stream).unwrap();
+        let pin = sereno_control::read_pending_pin(&mut stream).unwrap();
         assert_eq!(pin.pin.as_bytes(), b"1234");
-        sp_control::write_reply(&mut stream, sp_control::Reply::Accepted).unwrap();
+        sereno_control::write_reply(&mut stream, sereno_control::Reply::Accepted).unwrap();
     });
-    let xvfb = sp_dialog::testing::Xvfb::start();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sp-pinentry"))
+    let xvfb = sereno_dialog::testing::Xvfb::start();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sereno-pinentry"))
         .env_clear()
         .env("DISPLAY", xvfb.display())
-        .env(sp_control::ENV_SOCKET, &path)
+        .env(sereno_control::ENV_SOCKET, &path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -107,28 +111,26 @@ fn real_passphrase_dialog_renders_the_phrase_received_from_private_control() {
     writeln!(input, "SETKEYINFO n/{GRIP}\nGETPIN").unwrap();
     output.read_line(&mut replies).unwrap();
     let x = xvfb.connect();
-    let window = x
-        .find_window("Secure Pinentry", Duration::from_secs(5))
-        .unwrap();
+    let window = x.find_window("Sereno", Duration::from_secs(5)).unwrap();
     assert!(x.wait_until_keyboard_is_grabbed(Duration::from_secs(5)));
-    let mut form = sp_pinentry::context_form(
+    let mut form = sereno_pinentry::context_form(
         Form::secrets(vec![
-            sp_dialog::Field::passphrase("Passphrase:"),
-            sp_dialog::Field::access_pin("Access PIN (4 digits):"),
+            sereno_dialog::Field::passphrase("Passphrase:"),
+            sereno_dialog::Field::access_pin("Access PIN (4 digits):"),
         ]),
         &context(),
     )
-    .with_info(sp_dialog::InfoKind::Key, format!("keygrip {GRIP}"))
+    .with_info(sereno_dialog::InfoKind::Key, format!("keygrip {GRIP}"))
     .with_info(
-        sp_dialog::InfoKind::Notice,
+        sereno_dialog::InfoKind::Notice,
         "Choose an Access PIN. Any other program that uses this key must enter it.",
     );
     form.verification_phrase = Some(Arc::new(SecretBuf::from_slice(PHRASE).unwrap()));
-    let reference = sp_dialog::testing::reference_picture(&form, &[0, 0], 0, None);
+    let reference = sereno_dialog::testing::reference_picture(&form, &[0, 0], 0, None);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
         let mut pixels = x.capture(window).2;
-        sp_dialog::testing::clear_padding(&mut pixels);
+        sereno_dialog::testing::clear_padding(&mut pixels);
         if pixels == reference {
             break;
         }
@@ -168,7 +170,7 @@ fn real_passphrase_dialog_renders_the_phrase_received_from_private_control() {
 
 #[test]
 fn real_helper_renders_private_phrase_without_argv_or_environment_leakage() {
-    let xvfb = sp_dialog::testing::Xvfb::start();
+    let xvfb = sereno_dialog::testing::Xvfb::start();
     let args = [
         "--operation",
         "sign",
@@ -178,7 +180,7 @@ fn real_helper_renders_private_phrase_without_argv_or_environment_leakage() {
         GRIP,
         "--verification-phrase-stdin",
     ];
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sp-pin-prompt"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sereno-pin-prompt"))
         .args(args)
         .env_clear()
         .env("DISPLAY", xvfb.display())
@@ -189,20 +191,18 @@ fn real_helper_renders_private_phrase_without_argv_or_environment_leakage() {
         .unwrap();
     // The pipe stays open: the Gate's verdict on the PIN comes through it.
     let mut gate = child.stdin.take().unwrap();
-    sp_control::write_phrase(&mut gate, Some(&SecretBuf::from_slice(PHRASE).unwrap())).unwrap();
+    sereno_control::write_phrase(&mut gate, Some(&SecretBuf::from_slice(PHRASE).unwrap())).unwrap();
     let x = xvfb.connect();
-    let window = x
-        .find_window("Secure Pinentry", Duration::from_secs(5))
-        .unwrap();
+    let window = x.find_window("Sereno", Duration::from_secs(5)).unwrap();
     assert!(x.wait_until_keyboard_is_grabbed(Duration::from_secs(5)));
-    let mut parsed = sp_pinentry::pin_prompt::parse_arguments(args.map(str::to_owned)).unwrap();
+    let mut parsed = sereno_pinentry::pin_prompt::parse_arguments(args.map(str::to_owned)).unwrap();
     parsed.verification_phrase = Some(Arc::new(SecretBuf::from_slice(PHRASE).unwrap()));
-    let form = sp_pinentry::pin_prompt::form(&parsed);
-    let expected = sp_dialog::testing::reference_picture(&form, &[0], 0, None);
+    let form = sereno_pinentry::pin_prompt::form(&parsed);
+    let expected = sereno_dialog::testing::reference_picture(&form, &[0], 0, None);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
         let mut picture = x.capture(window).2;
-        sp_dialog::testing::clear_padding(&mut picture);
+        sereno_dialog::testing::clear_padding(&mut picture);
         if picture == expected {
             break;
         }

@@ -368,7 +368,7 @@ mod tests {
     impl Tree {
         fn new(label: &str) -> Self {
             let dir = std::env::temp_dir().join(format!(
-                "sp-req-{label}-{}-{:?}",
+                "sereno-req-{label}-{}-{:?}",
                 std::process::id(),
                 std::thread::current().id()
             ));

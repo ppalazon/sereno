@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use sp_dialog::testing::{X, Xvfb, clear_padding, reference_picture};
-use sp_dialog::{
+use sereno_dialog::testing::{X, Xvfb, clear_padding, reference_picture};
+use sereno_dialog::{
     Answer, DialogConfig, Field, Form, InfoKind, PromptError, PromptProvider, X11Provider,
 };
 use x11rb::connection::Connection;
@@ -30,7 +30,7 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
-const TITLE: &str = "Secure Pinentry";
+const TITLE: &str = "Sereno";
 const WAIT: Duration = Duration::from_secs(10);
 
 const CONTROL_L: u32 = 0xffe3;

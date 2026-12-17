@@ -10,15 +10,17 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use sp_dialog::testing::{X, Xvfb, clear_padding, reference_picture, reference_picture_rejected};
-use sp_dialog::{
+use sereno_dialog::testing::{
+    X, Xvfb, clear_padding, reference_picture, reference_picture_rejected,
+};
+use sereno_dialog::{
     Answer, DialogConfig, Field, Form, InfoKind, PromptError, PromptProvider, Review, X11Provider,
 };
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{ConnectionExt, EventMask, GrabStatus, Window};
 
-const TITLE: &str = "Secure Pinentry";
+const TITLE: &str = "Sereno";
 const WAIT: Duration = Duration::from_secs(10);
 
 type Outcome = Result<Answer, PromptError>;

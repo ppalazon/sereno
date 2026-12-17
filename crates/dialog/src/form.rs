@@ -9,7 +9,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use sp_secmem::SecretBuf;
+use sereno_secmem::SecretBuf;
 
 /// Most characters a field accepts unless the field says otherwise.
 pub const DEFAULT_MAX_CHARS: usize = 1024;

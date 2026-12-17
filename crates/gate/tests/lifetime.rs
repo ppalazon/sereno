@@ -20,11 +20,11 @@ use std::time::Duration;
 use common::{
     Client, Launcher, TestHome, process_alive, skipped, user_namespaces_available, wait_for,
 };
-use sp_gate::{AllowAll, Gate};
+use sereno_gate::{AllowAll, Gate};
 
-const MODE: &str = "SP_GATE_HELPER";
-const HOME: &str = "SP_GATE_HELPER_HOME";
-const RUNTIME: &str = "SP_GATE_HELPER_RUNTIME";
+const MODE: &str = "SERENO_GATE_HELPER";
+const HOME: &str = "SERENO_GATE_HELPER_HOME";
+const RUNTIME: &str = "SERENO_GATE_HELPER_RUNTIME";
 
 /// The Gate process. Does nothing when run as a normal test.
 #[test]
@@ -33,15 +33,15 @@ fn helper_gate() {
         return;
     };
     // As `main` does. A non-dumpable Gate is what the real launcher has to cope with.
-    sp_secmem::harden_process().unwrap();
+    sereno_secmem::harden_process().unwrap();
     let launcher = match mode.as_str() {
         "namespace" => Launcher::Namespace,
         _ => Launcher::Unisolated,
     };
-    let config = sp_gate::GateConfig {
+    let config = sereno_gate::GateConfig {
         gnupg_home: Some(PathBuf::from(std::env::var(HOME).unwrap())),
         runtime_dir: Some(PathBuf::from(std::env::var(RUNTIME).unwrap())),
-        ..sp_gate::GateConfig::default()
+        ..sereno_gate::GateConfig::default()
     };
     let launcher = launcher.get();
     match Gate::start(&config, launcher.as_ref(), std::sync::Arc::new(AllowAll)) {

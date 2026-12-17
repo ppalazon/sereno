@@ -1,5 +1,5 @@
 [package]
-name = "sp-pinentry"
+name = "sereno-pinentry"
 description = "Pinentry for gpg-agent: passphrase and Access PIN dialog over Assuan."
 version.workspace = true
 edition.workspace = true
@@ -7,18 +7,18 @@ rust-version.workspace = true
 publish.workspace = true
 
 [lib]
-name = "sp_pinentry"
+name = "sereno_pinentry"
 path = "src/lib.rs"
 
 [[bin]]
-name = "sp-pinentry"
+name = "sereno-pinentry"
 path = "src/main.rs"
 
 # The Gate's PIN prompt helper. It lives here because it shares the dialog and the scripted
 # provider with the pinentry; the Gate starts it as a separate process, which confines itself
-# under a syscall filter once its window is open (`sp_secmem::confine_pin_prompt`).
+# under a syscall filter once its window is open (`sereno_secmem::confine_pin_prompt`).
 [[bin]]
-name = "sp-pin-prompt"
+name = "sereno-pin-prompt"
 path = "src/pin_prompt_main.rs"
 
 [features]
@@ -27,20 +27,20 @@ path = "src/pin_prompt_main.rs"
 # command line option or variable of the shipping binary reaches a provider.
 scripted-provider = []
 # Forbidden-syscall probes, absent from normal builds.
-seccomp-probe = ["sp-secmem/test-support"]
+seccomp-probe = ["sereno-secmem/test-support"]
 
 [dependencies]
 rustix = { version = "1.1", features = ["stdio"] }
-sp-assuan = { path = "../assuan" }
-sp-control = { path = "../control" }
-sp-dialog = { path = "../dialog" }
-sp-secmem = { path = "../secmem" }
+sereno-assuan = { path = "../assuan" }
+sereno-control = { path = "../control" }
+sereno-dialog = { path = "../dialog" }
+sereno-secmem = { path = "../secmem" }
 
 [dev-dependencies]
 # Enable the features above and the test helpers for `cargo test` only.
-sp-pinentry = { path = ".", features = ["scripted-provider"] }
-sp-dialog = { path = "../dialog", features = ["test-support"] }
-sp-gate = { path = "../gate", features = ["unisolated-agent"] }
+sereno-pinentry = { path = ".", features = ["scripted-provider"] }
+sereno-dialog = { path = "../dialog", features = ["test-support"] }
+sereno-gate = { path = "../gate", features = ["unisolated-agent"] }
 
 [lints]
 workspace = true

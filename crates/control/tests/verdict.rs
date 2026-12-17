@@ -3,7 +3,7 @@
 
 use std::io::{self, Cursor};
 
-use sp_control::PinVerdict;
+use sereno_control::PinVerdict;
 
 fn read(bytes: &[u8]) -> io::Result<PinVerdict> {
     PinVerdict::read_from(&mut Cursor::new(bytes))

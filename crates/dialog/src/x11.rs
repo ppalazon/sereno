@@ -54,7 +54,7 @@ impl Default for DialogConfig {
             grab_attempts: 20,
             grab_retry_interval: Duration::from_millis(100),
             yield_duration: Duration::from_secs(12),
-            window_title: "Secure Pinentry".to_owned(),
+            window_title: "Sereno".to_owned(),
         }
     }
 }
@@ -99,7 +99,7 @@ impl X11Provider {
         };
         let mut session = Session::open(&self.config, &display, form)?;
         if self.confined {
-            sp_secmem::confine_pin_prompt().map_err(fail)?;
+            sereno_secmem::confine_pin_prompt().map_err(fail)?;
         }
         let result = session.run(form, review);
         session.close();
@@ -713,7 +713,7 @@ fn set_properties(
         window,
         AtomEnum::WM_CLASS,
         AtomEnum::STRING,
-        b"sp-pinentry\0SecurePinentry\0",
+        b"sereno-pinentry\0Sereno\0",
     )
     .map_err(fail)?;
     conn.change_property32(

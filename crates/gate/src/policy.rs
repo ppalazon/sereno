@@ -5,7 +5,7 @@
 
 use std::os::unix::net::UnixStream;
 
-use sp_assuan::{ErrorCode, Outcome};
+use sereno_assuan::{ErrorCode, Outcome};
 
 use crate::agent::AgentLink;
 use crate::requester::Requester;

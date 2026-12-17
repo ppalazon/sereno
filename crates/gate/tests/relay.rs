@@ -19,8 +19,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{Launcher, RunningGate, TestHome, process_alive, sockets_below, text, wait_for};
-use sp_assuan::{Code, ErrorCode, Source};
-use sp_gate::{Command, Error, Policy, SessionPolicy, Verdict};
+use sereno_assuan::{Code, ErrorCode, Source};
+use sereno_gate::{Command, Error, Policy, SessionPolicy, Verdict};
 
 fn gate(home: &TestHome) -> RunningGate {
     RunningGate::start(home.config(), Launcher::Unisolated).unwrap()
@@ -250,7 +250,7 @@ fn an_existing_agent_or_file_is_not_taken_over() {
 struct Scripted;
 
 impl Policy for Scripted {
-    fn open_session(&self, _peer: &sp_gate::Peer) -> Box<dyn SessionPolicy> {
+    fn open_session(&self, _peer: &sereno_gate::Peer) -> Box<dyn SessionPolicy> {
         Box::new(Self)
     }
 }
@@ -292,7 +292,7 @@ fn the_policy_decides_what_reaches_the_agent() {
 struct Recorder(Arc<std::sync::Mutex<Vec<String>>>);
 
 impl Policy for Recorder {
-    fn open_session(&self, _peer: &sp_gate::Peer) -> Box<dyn SessionPolicy> {
+    fn open_session(&self, _peer: &sereno_gate::Peer) -> Box<dyn SessionPolicy> {
         Box::new(self.clone())
     }
 }
@@ -302,10 +302,10 @@ impl SessionPolicy for Recorder {
         Verdict::Forward
     }
 
-    fn completed(&mut self, command: &Command<'_>, outcome: sp_assuan::Outcome) {
+    fn completed(&mut self, command: &Command<'_>, outcome: sereno_assuan::Outcome) {
         let outcome = match outcome {
-            sp_assuan::Outcome::Ok => "OK".to_owned(),
-            sp_assuan::Outcome::Err(code) => format!("ERR {}", code.raw()),
+            sereno_assuan::Outcome::Ok => "OK".to_owned(),
+            sereno_assuan::Outcome::Err(code) => format!("ERR {}", code.raw()),
         };
         self.0
             .lock()

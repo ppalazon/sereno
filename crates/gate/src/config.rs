@@ -12,7 +12,7 @@ use crate::sessions::SessionTimings;
 use crate::{DisplayEnv, Error};
 
 /// The longest span any setting takes: what the agent accepts as a lifetime in seconds.
-pub const MAX_SPAN: Duration = Duration::from_secs(sp_control::MAX_DIALOG_TIMEOUT_SECS);
+pub const MAX_SPAN: Duration = Duration::from_secs(sereno_control::MAX_DIALOG_TIMEOUT_SECS);
 
 /// Environment variables the agent may inherit. The agent hands its environment to every
 /// pinentry it starts, so everything else is dropped.
@@ -59,7 +59,7 @@ impl Default for GateConfig {
             pinentry_program: None,
             cache_ttl: Duration::from_secs(28800),
             session_timings: SessionTimings::default(),
-            dialog_timeout: sp_control::DEFAULT_DIALOG_TIMEOUT,
+            dialog_timeout: sereno_control::DEFAULT_DIALOG_TIMEOUT,
             display: DisplayEnv::from_process_env(),
         }
     }
@@ -140,7 +140,7 @@ impl GateConfig {
         }
         // Not a secret: the agent hands it to its pinentry with the rest of its environment.
         env.push((
-            sp_control::ENV_DIALOG_TIMEOUT.into(),
+            sereno_control::ENV_DIALOG_TIMEOUT.into(),
             self.dialog_timeout.as_secs().to_string().into(),
         ));
         if let Some(display) = self.display.display() {
@@ -262,7 +262,7 @@ impl RuntimeDir {
             .map_or(0, |d| d.subsec_nanos());
         for attempt in 0..16u32 {
             let root = base.join(format!(
-                "sp-gate-{}-{stamp:x}-{attempt}",
+                "sereno-gate-{}-{stamp:x}-{attempt}",
                 std::process::id()
             ));
             match fs::DirBuilder::new().mode(0o700).create(&root) {

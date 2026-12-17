@@ -20,8 +20,8 @@ Run the agent with `no-allow-loopback-pinentry` (and `disable-scdaemon`, `keep-d
 
 ## Answer
 
-The Gate (`crates/gate`, library `sp_gate`) owns the public socket and relays Assuan through a `Policy` seam (`AllowAll` for now) to `gpg-agent --supervised`. The agent gets one inherited socket (`std`), so no SSH, extra or browser socket exists. Killing the Gate kills the agent (pdeathsig, SIGKILL).
+The Gate (`crates/gate`, library `sereno_gate`) owns the public socket and relays Assuan through a `Policy` seam (`AllowAll` for now) to `gpg-agent --supervised`. The agent gets one inherited socket (`std`), so no SSH, extra or browser socket exists. Killing the Gate kills the agent (pdeathsig, SIGKILL).
 **UNVERIFIED on this host:** the "real namespace" behaviours (socket hidden in the private mount namespace, kill-with-Gate under the real launcher, `gpg --sign` through the real launcher). User namespaces are unavailable here (`unshare` fails with ENOSPC), so `real_namespace_*` tests print SKIPPED.
 Verified: the refusal path (the Gate refuses to start without user namespaces).
 Verified with the test-only unisolated launcher: `gpg --sign` through the Gate, only one socket exposed, kill-with-Gate.
-Open concerns are in `.scratch/secure-pinentry/open-risks.md` (R1, R2).
+Open concerns are in `.scratch/sereno/open-risks.md` (R1, R2).

@@ -5,7 +5,7 @@
 //! user who pasted the passphrase), `cancel`, `timeout`,
 //! `confirm`, `decline`, `no-display`, `wayland`, `grab-failed`. The position in the script is kept
 //! in a file next to it (`<script>.pos`), so a script goes on where the previous process stopped:
-//! the agent starts a new pinentry for every unlock. `SP_PINENTRY_TEST_LOG`, if set, names a file
+//! the agent starts a new pinentry for every unlock. `SERENO_PINENTRY_TEST_LOG`, if set, names a file
 //! that receives one line per question with the form as the dialog would have shown it (`Debug`
 //! format), prefixed with the program's name. A question that the caller sends back for another
 //! try (`PromptProvider::ask_until`) is one question with one log line and one script line per
@@ -15,8 +15,8 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 
-use sp_dialog::{Answer, Form, PromptError, PromptProvider, Review};
-use sp_secmem::SecretBuf;
+use sereno_dialog::{Answer, Form, PromptError, PromptProvider, Review};
+use sereno_secmem::SecretBuf;
 
 /// Answers questions from a script.
 pub struct Scripted {
@@ -31,7 +31,7 @@ pub fn from_env(variable: &str) -> Option<Scripted> {
     let script = PathBuf::from(std::env::var_os(variable)?);
     Some(Scripted {
         script,
-        log: std::env::var_os("SP_PINENTRY_TEST_LOG").map(PathBuf::from),
+        log: std::env::var_os("SERENO_PINENTRY_TEST_LOG").map(PathBuf::from),
         program: std::env::current_exe()
             .ok()
             .and_then(|path| path.file_name().map(|n| n.to_string_lossy().into_owned()))

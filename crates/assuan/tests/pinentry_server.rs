@@ -10,7 +10,7 @@
 
 use std::io::Cursor;
 
-use sp_assuan::{ErrorCode, PinentryHandler, PinentryInfo, PinentryRequest, PinentryServer};
+use sereno_assuan::{ErrorCode, PinentryHandler, PinentryInfo, PinentryRequest, PinentryServer};
 
 struct Scripted {
     pin: Result<Vec<u8>, ErrorCode>,
@@ -52,7 +52,7 @@ impl PinentryHandler for Scripted {
 
 fn info() -> PinentryInfo {
     PinentryInfo {
-        flavor: "sp".to_owned(),
+        flavor: "sereno".to_owned(),
         version: "0.1".to_owned(),
         pid: 4242,
     }
@@ -81,7 +81,7 @@ fn a_getpin_exchange_returns_the_secret_in_a_data_line() {
     let script = b"OPTION lc-ctype=en_US.UTF-8\n\
         SETDESC Unlock%0Akey 1%2F2\n\
         SETPROMPT Passphrase:\n\
-        SETTITLE Secure Pinentry\n\
+        SETTITLE Sereno\n\
         SETERROR Bad passphrase\n\
         SETOK _OK\n\
         SETCANCEL _Cancel\n\
@@ -102,7 +102,7 @@ fn a_getpin_exchange_returns_the_secret_in_a_data_line() {
     assert_eq!(*command, "GETPIN");
     assert_eq!(request.description.as_deref(), Some("Unlock\nkey 1/2"));
     assert_eq!(request.prompt.as_deref(), Some("Passphrase:"));
-    assert_eq!(request.title.as_deref(), Some("Secure Pinentry"));
+    assert_eq!(request.title.as_deref(), Some("Sereno"));
     assert_eq!(request.error.as_deref(), Some("Bad passphrase"));
     assert_eq!(request.ok_label.as_deref(), Some("_OK"));
     assert_eq!(request.cancel_label.as_deref(), Some("_Cancel"));
@@ -173,7 +173,7 @@ fn getinfo_answers_known_queries_and_rejects_others() {
     let (out, _, _) = session(script, Scripted::with_pin(b""));
     assert_eq!(
         out,
-        "OK Pleased to meet you\nD 0.1\nOK\nD 4242\nOK\nD sp\nOK\n\
+        "OK Pleased to meet you\nD 0.1\nOK\nD 4242\nOK\nD sereno\nOK\n\
          ERR 83886360 IPC parameter error <Pinentry>\n"
     );
 }
@@ -246,7 +246,7 @@ fn a_long_secret_is_split_over_data_lines_that_decode_to_the_secret() {
     let mut decoded = Vec::new();
     for line in out.lines().filter_map(|l| l.strip_prefix("D ")) {
         assert!(line.len() + 2 <= 1000);
-        decoded.extend(sp_assuan::unescape(line.as_bytes()).expect("decodes"));
+        decoded.extend(sereno_assuan::unescape(line.as_bytes()).expect("decodes"));
     }
     assert_eq!(decoded, secret);
 }

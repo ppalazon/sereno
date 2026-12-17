@@ -61,9 +61,9 @@ pub use policy::AllowAll;
 pub use policy::{Command, Peer, PeerCred, Policy, SessionPolicy, Verdict};
 pub use prompter::HelperPrompter;
 pub use requester::{Executable, ProcFs, ProcessInfo, Requester, RequesterId};
+pub use sereno_control::{Keygrip, PinVerdict};
 #[doc(hidden)]
 #[cfg(any(test, feature = "unisolated-agent"))]
 pub use sessions::ManualClock;
 pub use sessions::{Clock, SessionTimings, SystemClock};
-pub use sp_control::{Keygrip, PinVerdict};
 pub use sys::{install_termination_handlers, termination_requested};

@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use common::{
     Launcher, RunningGate, TestHome, skipped, sockets_below, text, user_namespaces_available,
 };
-use sp_gate::Error;
+use sereno_gate::Error;
 
 #[test]
 fn the_gate_refuses_to_start_without_user_namespaces() {
@@ -57,7 +57,7 @@ fn the_gate_program_refuses_to_start_without_user_namespaces() {
         return;
     }
     let home = TestHome::empty();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sp-gate"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sereno-gate"))
         .env("GNUPGHOME", &home.home)
         .env("XDG_RUNTIME_DIR", &home.runtime)
         .stdin(Stdio::null())

@@ -69,7 +69,7 @@ struct Rect {
 #[derive(Debug)]
 enum Op {
     Phrase {
-        phrase: std::sync::Arc<sp_secmem::SecretBuf>,
+        phrase: std::sync::Arc<sereno_secmem::SecretBuf>,
         y: u32,
     },
     Fill(Rect, u32),
@@ -335,9 +335,9 @@ impl Renderer {
             FRAME_COLOR,
         ));
         let title = match form.mode {
-            Mode::Secrets => "SECURE PINENTRY",
-            Mode::Confirm => "SECURE PINENTRY: CONFIRM",
-            Mode::Message => "SECURE PINENTRY: MESSAGE",
+            Mode::Secrets => "SERENO",
+            Mode::Confirm => "SERENO: CONFIRM",
+            Mode::Message => "SERENO: MESSAGE",
         };
         self.ops.push(Op::Text {
             x: MARGIN,

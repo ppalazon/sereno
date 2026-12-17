@@ -1,18 +1,18 @@
-# sp-assuan
+# sereno-assuan
 
-Strict Assuan parser and responder for the Gate, pinentry and dialog helper. No `libassuan`, no `unsafe`, no panics on input. The API is documented in the rustdoc (`cargo doc -p sp-assuan --open`).
+Strict Assuan parser and responder for the Gate, pinentry and dialog helper. No `libassuan`, no `unsafe`, no panics on input. The API is documented in the rustdoc (`cargo doc -p sereno-assuan --open`).
 
 ## Test
 
 ```sh
-cargo test -p sp-assuan
+cargo test -p sereno-assuan
 ```
 
-The suite includes property tests, a bounded mutation smoke run of the fuzz entry point (`SP_ASSUAN_SMOKE_ITERS=200000` scales it) and two tests against a real `gpg-agent --server`. Those two print `SKIPPED: ...` and return when `gpg` or `gpg-agent` is missing.
+The suite includes property tests, a bounded mutation smoke run of the fuzz entry point (`SERENO_ASSUAN_SMOKE_ITERS=200000` scales it) and two tests against a real `gpg-agent --server`. Those two print `SKIPPED: ...` and return when `gpg` or `gpg-agent` is missing.
 
 ## Fuzz
 
-The fuzz target is `fuzz/fuzz_targets/assuan_session.rs`. It calls `sp_assuan::fuzzing::exercise`, which feeds the input to the line reader, the pinentry server and the agent client and checks the round-trip invariants.
+The fuzz target is `fuzz/fuzz_targets/assuan_session.rs`. It calls `sereno_assuan::fuzzing::exercise`, which feeds the input to the line reader, the pinentry server and the agent client and checks the round-trip invariants.
 
 With `cargo-fuzz` and a nightly toolchain:
 

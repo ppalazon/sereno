@@ -3,9 +3,9 @@
 //! The helper shows one dialog with one field for the Access PIN. Each PIN the user submits goes to
 //! standard output, as its digits and a newline. The helper holds no key and no PIN to compare
 //! with: the Gate compares, and answers each PIN with a nonsecret verdict line on standard input
-//! ([`sp_control::PinVerdict`]). On a wrong PIN the same window stays open, shows how many attempts
+//! ([`sereno_control::PinVerdict`]). On a wrong PIN the same window stays open, shows how many attempts
 //! are left and waits for the next PIN. Any other verdict closes the window. See
-//! `sp_gate::HelperPrompter` for the contract from the Gate's side.
+//! `sereno_gate::HelperPrompter` for the contract from the Gate's side.
 //!
 //! Anything but a verdict on standard input, and the end of the input, fail closed: the window
 //! closes and the helper exits with status 3.
@@ -16,8 +16,8 @@
 use std::io::{BufRead, Write};
 use std::time::Duration;
 
-use sp_control::{Keygrip, PIN_LEN, PinVerdict, parse_dialog_timeout};
-use sp_dialog::{Answer, Field, Form, InfoKind, PromptError, PromptProvider, Review};
+use sereno_control::{Keygrip, PIN_LEN, PinVerdict, parse_dialog_timeout};
+use sereno_dialog::{Answer, Field, Form, InfoKind, PromptError, PromptProvider, Review};
 
 /// What the Gate tells the helper. All of it is shown to the user and none of it decides anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,7 +33,7 @@ pub struct Arguments {
     /// Private stdin carries the startup phrase, not command-line text.
     pub verification_phrase_stdin: bool,
     /// Phrase in locked storage, populated by the binary before prompting.
-    pub verification_phrase: Option<std::sync::Arc<sp_secmem::SecretBuf>>,
+    pub verification_phrase: Option<std::sync::Arc<sereno_secmem::SecretBuf>>,
     /// How long the dialog waits for the user. `None`: the dialog's own default.
     pub timeout: Option<Duration>,
 }
@@ -105,7 +105,7 @@ pub fn form(arguments: &Arguments) -> Form {
     let mut form = Form::secrets(vec![Field::access_pin("Access PIN:")])
         .with_info(
             InfoKind::Requester,
-            sp_control::display_text(&arguments.requester),
+            sereno_control::display_text(&arguments.requester),
         )
         .with_info(
             InfoKind::Key,
@@ -147,7 +147,7 @@ fn wrong_pin_text(attempts_left: u8) -> String {
 /// Like `run`, with nonsecret information read from the Gate's stdin pipe.
 pub fn run_with_context(
     arguments: &Arguments,
-    context: Option<&sp_control::DialogContext>,
+    context: Option<&sereno_control::DialogContext>,
     provider: &mut impl PromptProvider,
     out: &mut impl Write,
     verdicts: &mut impl BufRead,
@@ -186,7 +186,7 @@ pub fn run_with_context(
             *slot = *byte;
         }
         let sent = out.write_all(&line);
-        sp_secmem::wipe(&mut line);
+        sereno_secmem::wipe(&mut line);
         if sent.is_err() {
             settled = Some(Exit::Failed);
             return Review::Done;

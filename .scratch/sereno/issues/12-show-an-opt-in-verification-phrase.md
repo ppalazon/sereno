@@ -12,7 +12,7 @@
 
 ## Comments
 
-From ticket 07: the control socket is at `<runtime>/control` (0600, env `SP_GATE_CONTROL` for the agent); its wire format lives in the `sp-control` crate.
+From ticket 07: the control socket is at `<runtime>/control` (0600, env `SERENO_GATE_CONTROL` for the agent); its wire format lives in the `sereno-control` crate.
 
 ## Answer
 

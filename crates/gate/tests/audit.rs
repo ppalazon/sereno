@@ -9,9 +9,9 @@ use std::os::unix::net::UnixDatagram;
 use std::time::Duration;
 
 use common::TempDir;
-use sp_assuan::{Code, ErrorCode, Source};
-use sp_control::Keygrip;
-use sp_gate::{Audit, AuditEvent, Blocked, GatedOperation, Journal};
+use sereno_assuan::{Code, ErrorCode, Source};
+use sereno_control::Keygrip;
+use sereno_gate::{Audit, AuditEvent, Blocked, GatedOperation, Journal};
 
 const GRIP: &str = "D1B10964EEF440C171B08245F67E9240C4DDD145";
 
@@ -124,11 +124,11 @@ fn every_decision_becomes_an_entry_of_its_own_kind() {
     for (event, kind, priority) in &events {
         journal.record(event);
         let entry = journald.entry();
-        assert_eq!(entry["SP_EVENT"], *kind);
+        assert_eq!(entry["SERENO_EVENT"], *kind);
         assert_eq!(entry["PRIORITY"], *priority, "{kind}");
-        assert_eq!(entry["SYSLOG_IDENTIFIER"], "sp-gate");
+        assert_eq!(entry["SYSLOG_IDENTIFIER"], "sereno-gate");
         assert!(entry["MESSAGE"].contains(kind), "{kind}: {entry:?}");
-        assert_eq!(entry["SP_REQUESTER"], requester);
+        assert_eq!(entry["SERENO_REQUESTER"], requester);
     }
     assert!(journald.nothing_more());
 }
@@ -145,10 +145,10 @@ fn an_entry_says_who_what_and_which_key() {
         reason: Some("Wrong Access PIN".to_owned()),
     });
     let entry = journald.entry();
-    assert_eq!(entry["SP_OPERATION"], "decrypt");
-    assert_eq!(entry["SP_KEYGRIP"], GRIP);
-    assert_eq!(entry["SP_ERROR_CODE"], forbidden().raw().to_string());
-    assert_eq!(entry["SP_REASON"], "Wrong Access PIN");
+    assert_eq!(entry["SERENO_OPERATION"], "decrypt");
+    assert_eq!(entry["SERENO_KEYGRIP"], GRIP);
+    assert_eq!(entry["SERENO_ERROR_CODE"], forbidden().raw().to_string());
+    assert_eq!(entry["SERENO_REASON"], "Wrong Access PIN");
 
     journal.record(&AuditEvent::Blocked {
         requester: "git (pid 7)".to_owned(),
@@ -157,9 +157,9 @@ fn an_entry_says_who_what_and_which_key() {
         action: Blocked::Dropped,
     });
     let entry = journald.entry();
-    assert_eq!(entry["SP_COMMAND"], "OPTION");
-    assert_eq!(entry["SP_OPTION"], "putenv");
-    assert_eq!(entry["SP_ACTION"], "dropped");
+    assert_eq!(entry["SERENO_COMMAND"], "OPTION");
+    assert_eq!(entry["SERENO_OPTION"], "putenv");
+    assert_eq!(entry["SERENO_ACTION"], "dropped");
 }
 
 #[test]
@@ -177,11 +177,11 @@ fn text_chosen_by_a_process_cannot_forge_a_field_or_an_entry() {
     let n = journald.socket.recv(&mut buf).unwrap();
     let text = String::from_utf8(buf[..n].to_vec()).unwrap();
     assert!(n < 2_000, "values are bounded: {n} bytes");
-    for name in ["SP_EVENT=", "PRIORITY=", "MESSAGE="] {
+    for name in ["SERENO_EVENT=", "PRIORITY=", "MESSAGE="] {
         let starts = text.lines().filter(|line| line.starts_with(name)).count();
         assert_eq!(starts, 1, "{name} in {text}");
     }
-    assert!(text.contains("SP_EVENT=blocked\n"), "{text}");
+    assert!(text.contains("SERENO_EVENT=blocked\n"), "{text}");
     assert!(text.lines().all(|line| line.contains('=')), "{text}");
     assert!(!text.contains('\u{202e}'));
     assert!(journald.nothing_more());

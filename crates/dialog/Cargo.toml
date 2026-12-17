@@ -1,5 +1,5 @@
 [package]
-name = "sp-dialog"
+name = "sereno-dialog"
 description = "X11 dialog: grabs, rendering, input, paste policy."
 version.workspace = true
 edition.workspace = true
@@ -14,13 +14,13 @@ test-support = ["x11rb/xtest"]
 [dependencies]
 fontdue = "0.9"
 rustix = { version = "1.1", features = ["event"] }
-sp-secmem = { path = "../secmem" }
+sereno-secmem = { path = "../secmem" }
 x11rb = { version = "0.13", features = ["randr"] }
 xkeysym = "0.2"
 
 [dev-dependencies]
 # Enables the feature above for `cargo test` only.
-sp-dialog = { path = ".", features = ["test-support"] }
+sereno-dialog = { path = ".", features = ["test-support"] }
 
 [lints]
 workspace = true

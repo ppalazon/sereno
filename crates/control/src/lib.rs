@@ -22,13 +22,13 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
-use sp_secmem::SecretBuf;
+use sereno_secmem::SecretBuf;
 
 /// The environment variable that tells the pinentry where the Gate's control socket is.
-pub const ENV_SOCKET: &str = "SP_GATE_CONTROL";
+pub const ENV_SOCKET: &str = "SERENO_GATE_CONTROL";
 /// The environment variable that tells the pinentry how long a dialog may stay unanswered, in
 /// whole seconds. The Gate sets it from its own configuration; nothing a client sends reaches it.
-pub const ENV_DIALOG_TIMEOUT: &str = "SP_GATE_DIALOG_TIMEOUT";
+pub const ENV_DIALOG_TIMEOUT: &str = "SERENO_GATE_DIALOG_TIMEOUT";
 /// The longest accepted dialog timeout: whole seconds, no more than the agent takes as a lifetime.
 pub const MAX_DIALOG_TIMEOUT_SECS: u64 = i32::MAX as u64;
 /// The Access PIN has exactly this many digits.
@@ -82,7 +82,7 @@ pub fn read_phrase(input: &mut impl Read) -> io::Result<Option<SecretBuf>> {
                 .map(Some)
                 .map_err(|_| io::Error::other("no locked memory"))
         });
-    sp_secmem::wipe(&mut bytes);
+    sereno_secmem::wipe(&mut bytes);
     result
 }
 
@@ -419,7 +419,7 @@ pub fn send_pending_pin(socket: &Path, keygrip: &Keygrip, pin: &[u8]) -> Result<
         *slot = byte;
     }
     let written = stream.write_all(&frame);
-    sp_secmem::wipe(&mut frame);
+    sereno_secmem::wipe(&mut frame);
     written.map_err(SendError::Io)?;
 
     let mut reply = [0u8; 1];
@@ -470,7 +470,7 @@ pub fn read_pending_pin(stream: &mut impl Read) -> Result<PendingPin, FrameError
     let mut frame = [0u8; FRAME_LEN];
     let read = stream.read_exact(&mut frame).map_err(FrameError::Io);
     let parsed = read.and_then(|()| parse_frame(&frame));
-    sp_secmem::wipe(&mut frame);
+    sereno_secmem::wipe(&mut frame);
     parsed
 }
 

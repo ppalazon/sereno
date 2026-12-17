@@ -12,7 +12,7 @@
 
 ## Answer
 
-Merged `ticket/03-secmem` into `integration/secure-pinentry` (no-ff); fmt, clippy `-D warnings` and `cargo test --workspace` pass.
+Merged `ticket/03-secmem` into `integration/sereno` (no-ff); fmt, clippy `-D warnings` and `cargo test --workspace` pass.
 Verified zero-on-drop of `SecretBuf` and mlock of its pages (checked via `/proc/self/smaps` Locked).
 Verified with `ptrace_scope=1`: a hardened child gets EACCES on `/proc/<pid>/mem` and `/proc/<pid>/environ` and EPERM on `PTRACE_ATTACH`; a non-hardened control child is readable/attachable.
 Unsafe code lives only in `crates/secmem` (buffer and syscall wrappers).

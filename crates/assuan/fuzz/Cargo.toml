@@ -1,5 +1,5 @@
 [package]
-name = "sp-assuan-fuzz"
+name = "sereno-assuan-fuzz"
 version = "0.0.0"
 edition = "2024"
 publish = false
@@ -9,7 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-sp-assuan = { path = ".." }
+sereno-assuan = { path = ".." }
 
 [[bin]]
 name = "assuan_session"

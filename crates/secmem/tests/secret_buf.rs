@@ -4,7 +4,7 @@
 
 use std::fs;
 
-use sp_secmem::{CapacityError, SecretBuf, wipe};
+use sereno_secmem::{CapacityError, SecretBuf, wipe};
 
 /// The `/proc/self/smaps` entry covering `addr`: (locked kB, `VmFlags` tokens).
 fn smaps_entry(addr: usize) -> (u64, Vec<String>) {

@@ -220,58 +220,58 @@ dependencies = [
 ]
 
 [[package]]
-name = "sp-assuan"
+name = "sereno-assuan"
 version = "0.0.0"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
-name = "sp-control"
+name = "sereno-control"
 version = "0.0.0"
 dependencies = [
- "sp-secmem",
+ "sereno-secmem",
 ]
 
 [[package]]
-name = "sp-dialog"
+name = "sereno-dialog"
 version = "0.0.0"
 dependencies = [
  "fontdue",
  "rustix",
- "sp-dialog",
- "sp-secmem",
+ "sereno-dialog",
+ "sereno-secmem",
  "x11rb",
  "xkeysym",
 ]
 
 [[package]]
-name = "sp-gate"
+name = "sereno-gate"
 version = "0.0.0"
 dependencies = [
  "libc",
  "rustix",
- "sp-assuan",
- "sp-control",
- "sp-gate",
- "sp-secmem",
+ "sereno-assuan",
+ "sereno-control",
+ "sereno-gate",
+ "sereno-secmem",
 ]
 
 [[package]]
-name = "sp-pinentry"
+name = "sereno-pinentry"
 version = "0.0.0"
 dependencies = [
  "rustix",
- "sp-assuan",
- "sp-control",
- "sp-dialog",
- "sp-gate",
- "sp-pinentry",
- "sp-secmem",
+ "sereno-assuan",
+ "sereno-control",
+ "sereno-dialog",
+ "sereno-gate",
+ "sereno-pinentry",
+ "sereno-secmem",
 ]
 
 [[package]]
-name = "sp-secmem"
+name = "sereno-secmem"
 version = "0.0.0"
 dependencies = [
  "libc",

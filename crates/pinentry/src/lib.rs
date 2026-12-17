@@ -16,12 +16,12 @@
 
 use std::io::{BufRead, Write};
 
-use sp_assuan::{
+use sereno_assuan::{
     Code, Error, ErrorCode, PinentryHandler, PinentryInfo, PinentryRequest, PinentryServer, Source,
 };
-use sp_control::Keygrip;
-use sp_dialog::{Answer, Field, Form, InfoKind, PromptError, PromptProvider};
-use sp_secmem::SecretBuf;
+use sereno_control::Keygrip;
+use sereno_dialog::{Answer, Field, Form, InfoKind, PromptError, PromptProvider};
+use sereno_secmem::SecretBuf;
 
 pub mod pin_prompt;
 #[cfg(feature = "scripted-provider")]
@@ -30,10 +30,10 @@ pub mod scripted;
 /// Where the pending Access PIN goes. The Gate's control socket is the real one.
 pub trait PendingPinSink {
     /// Hands the PIN for `keygrip` over. An error means the Gate did not take it.
-    fn send(&mut self, keygrip: &Keygrip, pin: &[u8]) -> Result<(), sp_control::SendError>;
+    fn send(&mut self, keygrip: &Keygrip, pin: &[u8]) -> Result<(), sereno_control::SendError>;
     /// Tells the Gate that the user pasted text into the passphrase field for `keygrip`. Only the
     /// fact is sent. The Gate writes it to its audit log; an error does not stop the unlock.
-    fn pasted(&mut self, _keygrip: &Keygrip) -> Result<(), sp_control::SendError> {
+    fn pasted(&mut self, _keygrip: &Keygrip) -> Result<(), sereno_control::SendError> {
         Ok(())
     }
     /// Optional startup phrase, fetched over the authenticated control channel.
@@ -44,7 +44,7 @@ pub trait PendingPinSink {
     fn context(
         &mut self,
         _keygrip: &Keygrip,
-    ) -> std::io::Result<Option<sp_control::DialogContext>> {
+    ) -> std::io::Result<Option<sereno_control::DialogContext>> {
         Ok(None)
     }
 }
@@ -55,18 +55,21 @@ pub struct ControlSocket(pub std::path::PathBuf);
 
 impl PendingPinSink for ControlSocket {
     fn verification_phrase(&mut self) -> std::io::Result<Option<SecretBuf>> {
-        sp_control::request_phrase(&self.0)
+        sereno_control::request_phrase(&self.0)
     }
 
-    fn context(&mut self, keygrip: &Keygrip) -> std::io::Result<Option<sp_control::DialogContext>> {
-        sp_control::request_context(&self.0, keygrip).map(Some)
+    fn context(
+        &mut self,
+        keygrip: &Keygrip,
+    ) -> std::io::Result<Option<sereno_control::DialogContext>> {
+        sereno_control::request_context(&self.0, keygrip).map(Some)
     }
-    fn send(&mut self, keygrip: &Keygrip, pin: &[u8]) -> Result<(), sp_control::SendError> {
-        sp_control::send_pending_pin(&self.0, keygrip, pin)
+    fn send(&mut self, keygrip: &Keygrip, pin: &[u8]) -> Result<(), sereno_control::SendError> {
+        sereno_control::send_pending_pin(&self.0, keygrip, pin)
     }
 
-    fn pasted(&mut self, keygrip: &Keygrip) -> Result<(), sp_control::SendError> {
-        sp_control::send_paste_notice(&self.0, keygrip)
+    fn pasted(&mut self, keygrip: &Keygrip) -> Result<(), sereno_control::SendError> {
+        sereno_control::send_paste_notice(&self.0, keygrip)
     }
 }
 
@@ -152,50 +155,50 @@ fn base_form(mut form: Form, request: &PinentryRequest) -> Form {
     {
         form = form.with_info(
             InfoKind::Key,
-            format!("keygrip {}", sp_control::display_text(grip)),
+            format!("keygrip {}", sereno_control::display_text(grip)),
         );
     }
     if let Some(description) = request.description.as_deref().filter(|d| !d.is_empty()) {
         form = form.with_info(
             InfoKind::UntrustedText,
-            sp_control::display_text(description),
+            sereno_control::display_text(description),
         );
     }
     if let Some(error) = request.error.as_deref().filter(|e| !e.is_empty()) {
-        form = form.with_error(sp_control::display_text(error));
+        form = form.with_error(sereno_control::display_text(error));
     }
     form
 }
 
 /// Both helper dialogs use the same labelled, bounded Gate context.
 #[must_use]
-pub fn context_form(mut form: Form, context: &sp_control::DialogContext) -> Form {
+pub fn context_form(mut form: Form, context: &sereno_control::DialogContext) -> Form {
     form = form
         .with_info(
             InfoKind::Requester,
-            sp_control::display_text(&context.requester),
+            sereno_control::display_text(&context.requester),
         )
         .with_info(
             InfoKind::Key,
             format!(
                 "Operation: {}",
-                sp_control::display_text(&context.operation)
+                sereno_control::display_text(&context.operation)
             ),
         )
         .with_info(
             InfoKind::Key,
-            format!("User ID: {}", sp_control::display_text(&context.uid)),
+            format!("User ID: {}", sereno_control::display_text(&context.uid)),
         )
         .with_info(
             InfoKind::Key,
             format!(
                 "Fingerprint: {}",
-                sp_control::display_text(&context.fingerprint)
+                sereno_control::display_text(&context.fingerprint)
             ),
         )
         .with_info(
             InfoKind::CacheTime,
-            sp_control::display_text(&context.cache),
+            sereno_control::display_text(&context.cache),
         );
     if context.weak {
         form = form.with_info(InfoKind::Notice,
@@ -204,7 +207,7 @@ pub fn context_form(mut form: Form, context: &sp_control::DialogContext) -> Form
     if !context.description.is_empty() {
         form = form.with_info(
             InfoKind::UntrustedText,
-            sp_control::display_text(&context.description),
+            sereno_control::display_text(&context.description),
         );
     }
     form
@@ -223,7 +226,7 @@ fn passphrase_form(request: &PinentryRequest, with_pin: bool) -> Form {
         .map_or_else(
             || DEFAULT_PROMPT.to_owned(),
             |p| {
-                sp_control::display_text(p)
+                sereno_control::display_text(p)
                     .chars()
                     .take(MAX_PROMPT_CHARS)
                     .collect()
@@ -233,7 +236,7 @@ fn passphrase_form(request: &PinentryRequest, with_pin: bool) -> Form {
     if with_pin {
         fields.push(Field::access_pin(format!(
             "Access PIN ({} digits):",
-            sp_control::PIN_LEN
+            sereno_control::PIN_LEN
         )));
     }
     let form = base_form(Form::secrets(fields), request);
@@ -309,7 +312,7 @@ impl<P: PromptProvider> PinentryHandler for Prompter<P> {
             // The audit trail is best effort: a notice that does not arrive must not lose the
             // passphrase the user just typed.
             if let Err(e) = sink.pasted(keygrip) {
-                eprintln!("sp-pinentry: the Gate did not take the paste notice: {e}");
+                eprintln!("sereno-pinentry: the Gate did not take the paste notice: {e}");
             }
         }
         if let (Some(sink), Some(keygrip)) = (self.control.as_mut(), keygrip) {
@@ -318,7 +321,7 @@ impl<P: PromptProvider> PinentryHandler for Prompter<P> {
                 .ok_or(ErrorCode::new(Source::PINENTRY, Code::PIN_ENTRY))?;
             sink.send(&keygrip, pin.as_bytes()).map_err(|e| {
                 // Nothing secret in the text. The agent only learns that the dialog failed.
-                eprintln!("sp-pinentry: the Access PIN did not reach the Gate: {e}");
+                eprintln!("sereno-pinentry: the Access PIN did not reach the Gate: {e}");
                 ErrorCode::new(Source::PINENTRY, Code::PIN_ENTRY)
             })?;
         }
@@ -377,7 +380,7 @@ pub fn serve_with<R: BufRead, W: Write, P: PromptProvider>(
     prompter: Prompter<P>,
 ) -> Result<(), Error> {
     let info = PinentryInfo {
-        flavor: "sp".to_owned(),
+        flavor: "sereno".to_owned(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         pid: std::process::id(),
     };
