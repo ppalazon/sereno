@@ -77,3 +77,40 @@ fn anything_but_a_verdict_is_an_error() {
         assert!(read(bad).is_err(), "{bad:?}");
     }
 }
+
+#[test]
+fn a_wrong_verdict_counts_attempts_in_one_to_three_digits() {
+    assert_eq!(
+        read(b"wrong 255\n").unwrap(),
+        PinVerdict::Wrong { attempts_left: 255 }
+    );
+    assert_eq!(
+        read(b"wrong 007\n").unwrap(),
+        PinVerdict::Wrong { attempts_left: 7 }
+    );
+    assert_eq!(
+        read(b"wrong 10\n").unwrap(),
+        PinVerdict::Wrong { attempts_left: 10 }
+    );
+}
+
+#[test]
+fn a_wrong_verdict_with_anything_but_one_to_three_digits_is_an_error() {
+    for bad in [
+        &b"wrong \n"[..],
+        b"wrong 0001\n",
+        b"wrong 00001\n",
+        b"wrong +5\n",
+        b"wrong +05\n",
+        b"wrong 5+\n",
+        b"wrong x\n",
+        b"wrong 1x\n",
+        b"wrong 0x1\n",
+    ] {
+        assert_eq!(
+            read(bad).unwrap_err().kind(),
+            io::ErrorKind::InvalidData,
+            "{bad:?}"
+        );
+    }
+}
