@@ -1,0 +1,71 @@
+# cargo-mutants configuration. How to run it, and how to read the result: docs/testing.md.
+#
+# Every key below is a key of cargo-mutants 27.1.0 (`deny_unknown_fields`: a misspelt key is an
+# error). Options that have no key stay on the command line, see the mise tasks in mise.toml:
+#   --jobs 1                     one build and test at a time: the tests start gpg-agent, Xvfb and sshd.
+#   SERENO_REQUIRE_SECURITY_TESTS=1   an environment variable, so it is set by the mise tasks.
+#                                A skipped test counts as a pass for cargo-mutants. With the
+#                                variable, a skip fails the test, so the baseline run fails
+#                                instead of every mutant looking caught.
+#
+# The baseline (the tests on the unmutated copy of the tree) runs first and must pass. Never pass
+# `--baseline=skip`: with a failing suite every mutant would look caught.
+
+# Default scope: the code of the Gate Sockets that decides what a client may do. A glob with a
+# `/` matches the path from the workspace root. A `-f` or `--file` option on the command line
+# replaces this list, so `cargo mutants --file '*.rs'` examines every file.
+examine_globs = [
+  "crates/gate/src/access.rs",
+  "crates/gate/src/audit.rs",
+  "crates/gate/src/command_policy.rs",
+  "crates/gate/src/config.rs",
+  "crates/gate/src/fingerprint.rs",
+  "crates/gate/src/gate.rs",
+  "crates/gate/src/policy.rs",
+  "crates/gate/src/relay.rs",
+  "crates/gate/src/requester.rs",
+  "crates/gate/src/sessions.rs",
+  "crates/gate/src/ssh.rs",
+  # `SocketKind` lives in this file next to the wire format of the control socket. The whole file
+  # is examined. To look at `SocketKind` alone: `cargo mutants --re SocketKind`.
+  "crates/control/src/lib.rs",
+]
+
+# Never mutated, also in a run with `--file`. A file that the command line names is still skipped
+# here, unless the command line gives `--exclude` itself, which replaces this list.
+exclude_globs = [
+  # Unsafe syscall wrappers and the fork and exec sequence of the namespace launcher. A mutant
+  # there changes a syscall or a flag and crashes or hangs the process between fork and exec. A
+  # crash or a timeout says nothing about the tests. The `real_namespace_*` tests are the tests
+  # of this code, and they need user namespaces.
+  "crates/gate/src/sys.rs",
+]
+
+# Mutants whose name matches one of these regular expressions are not generated. A mutant name has
+# the form `path:line:col: replace <impl Trait for Type>::method -> Ret with Value`.
+# Add a line only with a reason: an equivalent mutant that stays unlisted is a signal, not noise.
+exclude_re = [
+  # Hand-written `Debug` impls print state for a developer. Replacing the body prints less.
+  '<impl\s+(\w+\s*::\s*)*Debug\s+for\s',
+  # The wording of error messages. Callers branch on the variant, not on the sentence.
+  # `Display for Keygrip` and `Display for Requester` are not excluded: their text goes to the
+  # journal and the dialog.
+  '<impl\s+(\w+\s*::\s*)*Display\s+for\s+\w*Error>',
+  # Test doubles behind the `unisolated-agent` feature. The tests run on them, nothing tests them.
+  '\b(AllowAll|ManualClock|UnisolatedLauncher)\b',
+]
+
+# The tests that can see a change in the Gate: its own, the pinentry crate's end-to-end tests of
+# the Gate (`crates/pinentry/tests/access_pin.rs`), and the control wire format's. The tests of
+# the other crates cannot. This also builds `sereno-pinentry` and `sereno-pin-prompt` in the
+# copied tree, which the tests that start the Gate need next to it. A run with
+# `--test-workspace=true` on the command line uses all crates instead.
+test_package = ["sereno-gate", "sereno-pinentry", "sereno-control"]
+
+# Each test binary starts real gpg-agent processes and takes tens of seconds. The limit of a
+# mutant is the larger of this floor and the multiplier times the baseline test run. A mutant
+# that hangs ends as a timeout, which cargo-mutants reports apart from caught and missed.
+# These two values are guesses. Raise them if the report lists timeouts of mutants that are
+# not hangs.
+minimum_test_timeout = 300.0
+timeout_multiplier = 3.0

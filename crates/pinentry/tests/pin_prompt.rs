@@ -63,7 +63,12 @@ fn scripted(script: &str, verdicts: &str, args: &[&str]) -> (Output, String) {
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(verdicts.as_bytes()).unwrap();
+    // A helper that fails at once (bad arguments) may be gone before the write: its closed pipe
+    // is no error of the test, and its exit status says what happened.
+    match stdin.write_all(verdicts.as_bytes()) {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+        written => written.unwrap(),
+    }
     drop(stdin);
     let out = child.wait_with_output().unwrap();
     let log = fs::read_to_string(&log).unwrap_or_default();
@@ -100,6 +105,31 @@ fn the_helper_blocks_new_file_network_exec_ptrace_and_other_reads() {
         assert_eq!(out.status.signal(), Some(31), "{probe}: {out:?}");
         assert!(out.stdout.is_empty(), "{probe}");
     }
+}
+
+/// The syscall filter is installed for good, so nothing may run at exit that needs a syscall it
+/// forbids: the profile writer of an instrumented build is one such handler, and its `prctl` killed
+/// the helper after its answer, so every exit status became SIGSYS. The probe registers a handler
+/// that opens a file at exit; the helper must leave without running it.
+#[cfg(feature = "seccomp-probe")]
+#[test]
+fn the_confined_helper_leaves_with_its_own_status_and_runs_no_exit_handler() {
+    let xvfb = Xvfb::start();
+    let out = Command::new(BIN)
+        .args(arguments())
+        .args(["--timeout", "1"])
+        .env_clear()
+        .env("DISPLAY", xvfb.display())
+        .env("SERENO_PIN_PROMPT_SECCOMP_PROBE", "exit-handler")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{:?}", out.status);
+    assert!(out.stdout.is_empty());
 }
 
 #[test]

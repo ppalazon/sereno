@@ -1,3 +1,29 @@
 [tools]
-rust = { version = "1.100.1", components = "rustfmt,clippy" }
+rust = { version = "1.100.1", components = "rustfmt,clippy,llvm-tools" }
 "npm:backlog.md" = "1.57.4"
+"cargo:cargo-mutants" = "27.1.0"
+"cargo:cargo-llvm-cov" = "0.9.4"
+
+# Both test-quality tools run the whole test suite with real gpg-agent, Xvfb and sshd processes.
+# See docs/testing.md. A skipped test must fail, or a missing prerequisite looks like a pass.
+
+[tasks.coverage]
+description = "Coverage of the workspace: summary, HTML and lcov under target/llvm-cov/"
+env = { SERENO_REQUIRE_SECURITY_TESTS = "1" }
+run = [
+  "cargo llvm-cov clean --workspace",
+  "cargo llvm-cov --no-report --workspace --no-fail-fast --continuous-mode",
+  "cargo llvm-cov report",
+  "cargo llvm-cov report --html",
+  "cargo llvm-cov report --lcov --output-path target/llvm-cov/lcov.info",
+]
+
+[tasks.mutants]
+description = "Mutation testing of the Gate Sockets code listed in .cargo/mutants.toml"
+env = { SERENO_REQUIRE_SECURITY_TESTS = "1" }
+run = "cargo mutants --jobs 1"
+
+[tasks.mutants-all]
+description = "Mutation testing of every file of the workspace, against the tests of the whole workspace"
+env = { SERENO_REQUIRE_SECURITY_TESTS = "1" }
+run = "cargo mutants --jobs 1 --file '*.rs' --test-workspace=true"

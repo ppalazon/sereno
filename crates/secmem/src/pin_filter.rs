@@ -33,6 +33,17 @@ pub fn confine_pin_prompt() -> io::Result<()> {
     ))
 }
 
+/// Ends the process with `code` at once, running no exit handler and flushing nothing.
+///
+/// The helper leaves this way after [`confine_pin_prompt`]: a handler registered with the C
+/// library (the profile writer of an instrumented build, for one) may need a syscall the filter
+/// forbids, and the kernel would then kill the process in place of its exit status. Everything
+/// the helper owes the Gate is already written: its output has no buffer.
+pub fn exit_without_handlers(code: u8) -> ! {
+    // SAFETY: `_exit` takes an integer and never returns; it touches no Rust state.
+    unsafe { libc::_exit(libc::c_int::from(code)) }
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn install() -> io::Result<()> {
     fn instruction(code: u16, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
@@ -123,6 +134,21 @@ fn install() -> io::Result<()> {
 
 #[cfg(all(feature = "test-support", target_os = "linux", target_arch = "x86_64"))]
 fn forbidden_probe(probe: &str) {
+    // A forbidden call made by a handler that runs when the process exits, as the profile writer
+    // of an instrumented build does. The process carries on until then.
+    extern "C" fn open_at_exit() {
+        // SAFETY: test-only adversarial syscall with a valid path; the filter must kill the process.
+        unsafe {
+            libc::open(c"/etc/passwd".as_ptr(), libc::O_RDONLY);
+        }
+    }
+    if probe == "exit-handler" {
+        // SAFETY: `open_at_exit` is a valid handler that takes no arguments.
+        unsafe {
+            libc::atexit(open_at_exit);
+        }
+        return;
+    }
     // SAFETY: test-only adversarial syscalls, with valid pointers. Each must kill the process
     // under the filter. No secret is present. If a probe returns, exit distinctly as a failure.
     unsafe {

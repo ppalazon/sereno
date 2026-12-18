@@ -40,7 +40,7 @@ sereno-secmem = { path = "../secmem" }
 # Starts the real programs the tests run in a session of their own, with no terminal.
 libc = "0.2"
 # Enable the features above and the test helpers for `cargo test` only.
-sereno-pinentry = { path = ".", features = ["scripted-provider"] }
+sereno-pinentry = { path = ".", features = ["scripted-provider", "seccomp-probe"] }
 sereno-dialog = { path = "../dialog", features = ["test-support"] }
 sereno-gate = { path = "../gate", features = ["unisolated-agent"] }
 

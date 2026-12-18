@@ -16,6 +16,6 @@ mod wipe;
 
 pub use error::{Error, ErrorKind};
 pub use harden::harden_process;
-pub use pin_filter::confine_pin_prompt;
+pub use pin_filter::{confine_pin_prompt, exit_without_handlers};
 pub use secret_buf::{CapacityError, SecretBuf};
 pub use wipe::wipe;

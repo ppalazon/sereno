@@ -1404,6 +1404,10 @@ fn the_configured_timeout_cancels_the_agents_real_passphrase_dialog() {
 }
 
 fn assert_real_dialog_times_out(env: &Env, via: Via, keygrip: &str) {
+    let what = match via {
+        Via::Gpg => "Requester via gpg (agent pinentry)",
+        _ => "Requester direct (pin prompt helper)",
+    };
     std::thread::scope(|scope| {
         let (tx, rx) = mpsc::channel();
         scope.spawn(move || tx.send(env.sign(via, keygrip)).unwrap());
@@ -1414,7 +1418,13 @@ fn assert_real_dialog_times_out(env: &Env, via: Via, keygrip: &str) {
         if result.is_err() {
             x.press_escape();
         }
-        assert!(result.unwrap().starts_with(CANCELLED));
+        let reply = result.unwrap_or_else(|_| {
+            panic!("{what}: the dialog timeout did not cancel the dialog, Escape had to")
+        });
+        assert!(
+            reply.starts_with(CANCELLED),
+            "{what}: sign replied {reply:?}"
+        );
     });
 }
 

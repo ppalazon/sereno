@@ -49,35 +49,25 @@ fn main() -> ExitCode {
     });
     // The Gate's verdicts follow the context and the phrase on the same pipe.
     let mut verdicts = std::io::stdin().lock();
-    let exit = {
-        #[cfg(feature = "scripted-provider")]
-        if let Some(mut provider) =
-            sereno_pinentry::scripted::from_env("SERENO_PIN_PROMPT_TEST_SCRIPT")
-        {
-            run_with_context(
-                &arguments,
-                context.as_ref(),
-                &mut provider,
-                &mut Stdout,
-                &mut verdicts,
-            )
-        } else {
-            run_with_context(
-                &arguments,
-                context.as_ref(),
-                &mut x11,
-                &mut Stdout,
-                &mut verdicts,
-            )
-        }
-        #[cfg(not(feature = "scripted-provider"))]
-        run_with_context(
+    #[cfg(feature = "scripted-provider")]
+    if let Some(mut provider) = sereno_pinentry::scripted::from_env("SERENO_PIN_PROMPT_TEST_SCRIPT")
+    {
+        return ExitCode::from(run_with_context(
             &arguments,
             context.as_ref(),
-            &mut x11,
+            &mut provider,
             &mut Stdout,
             &mut verdicts,
-        )
-    };
-    ExitCode::from(exit as u8)
+        ) as u8);
+    }
+    let exit = run_with_context(
+        &arguments,
+        context.as_ref(),
+        &mut x11,
+        &mut Stdout,
+        &mut verdicts,
+    );
+    // The dialog confined this process: no exit handler may run, or a forbidden syscall of one
+    // would replace the status the Gate reads.
+    sereno_secmem::exit_without_handlers(exit as u8)
 }
