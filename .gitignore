@@ -1,4 +1,25 @@
+# Rust
 /target
+**/*.rs.bk
+
+# cargo-mutants, cargo-llvm-cov, profiling
 mutants.out*/
 *.profraw
 *.profdata
+lcov.info
+
+# Secrets and local overrides
+.env
+.env.*
+!.env.example
+mise.local.toml
+hk.local.pkl
+.config/hk.local.pkl
+
+# Editor, OS and log noise
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+*.log

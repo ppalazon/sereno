@@ -1,8 +1,44 @@
+min_version = "2026.12.14"
+
 [tools]
 rust = { version = "1.100.1", components = "rustfmt,clippy,llvm-tools" }
 "npm:backlog.md" = "1.57.4"
 "cargo:cargo-mutants" = "27.1.0"
 "cargo:cargo-llvm-cov" = "0.9.4"
+hk = "2.18.0"
+betterleaks = "2.0.3"
+
+[hooks]
+postinstall = { task = "setup" }
+
+[tasks.setup]
+description = "Fetch the locked dependencies and install the git hooks"
+run = [
+  "cargo fetch --locked",
+  "hk install --mise",
+]
+
+[tasks.build]
+description = "Build the workspace in release mode"
+sources = ["Cargo.toml", "Cargo.lock", "crates/**/*.rs", "crates/**/Cargo.toml"]
+outputs = ["target/release/sereno-gate", "target/release/sereno-pinentry", "target/release/sereno-pin-prompt"]
+run = "cargo build --release --workspace"
+
+[tasks.test]
+description = "Test the workspace; tests start real gpg-agent, Xvfb and sshd (see docs/testing.md)"
+run = "cargo test --workspace"
+
+[tasks.lint]
+description = "Run every hk check on all files"
+run = "hk check --all"
+
+[tasks.fmt]
+description = "Run every hk fix on all files"
+run = "hk fix --all"
+
+[tasks.check]
+description = "Lint and test; run before finishing a change"
+depends = ["lint", "test"]
 
 # Both test-quality tools run the whole test suite with real gpg-agent, Xvfb and sshd processes.
 # See docs/testing.md. A skipped test must fail, or a missing prerequisite looks like a pass.

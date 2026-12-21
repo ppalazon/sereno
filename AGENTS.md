@@ -12,6 +12,20 @@ Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
+## Toolchain
+
+Tools, versions and tasks: `mise.toml`. Checks and git hooks: `hk.pkl`. Run `mise install` once per clone; its `postinstall` hook runs `setup`.
+
+- All commands go through `mise run <task>`.
+- Run `mise run check` before finishing a change. omp has no hk stop-hook, so this line does that job.
+- The `hk` MCP server is configured in `.omp/mcp.json`.
+- Gaps outside mise: `gpg`/`gpg-agent`/`gpgconf` (GnuPG 2.4+), `Xvfb`, `sshd`, `ssh`, `git`, `openssl` and unprivileged user namespaces are host packages and kernel settings that mise cannot install; the tests need them (`docs/testing.md`). A missing prerequisite makes a test print `SKIPPED:` and pass unless `SERENO_REQUIRE_SECURITY_TESTS=1`, which the `coverage` and `mutants` tasks set.
+- If mise cannot isolate the Rust proxies on a host with a read-only mise directory, set `RUSTUP_TOOLCHAIN=1.100.1`.
+
+### hk agent instructions
+
+Inspect and plan before running. Scope checks to changed files with `--files0-from` and use `--cd` to select the project root. Prefer `--safe`, inspect command effects, and require approval for unknown or destructive commands. Consume JSON or JSONL diagnostics while retaining raw output, and always review the diff produced by a fix. MCP clients should use `inspect_project`, `plan`, safe run tools, paged output, and `get_diff` rather than invoking arbitrary shell commands.
+
 <!-- BACKLOG.MD GUIDELINES START -->
 <!-- backlog.md-instructions-version: 1.57.4 -->
 <CRITICAL_INSTRUCTION>
