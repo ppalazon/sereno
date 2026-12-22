@@ -120,7 +120,9 @@ impl X {
             .reply()
             .unwrap();
         let (crtc, output) = (resources.crtcs[0], resources.outputs[0]);
-        let name = format!("{width}x{height}");
+        // A name of its own: some `Xvfb` builds already hold a mode called `{width}x{height}`, and
+        // `RandR` answers `BadName` to a second mode with the same name.
+        let name = format!("sereno-{width}x{height}");
         let mode = ModeInfo {
             id: 0,
             width: size(width),
