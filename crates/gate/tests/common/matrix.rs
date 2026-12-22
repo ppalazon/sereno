@@ -13,6 +13,11 @@
 //! did not run says nothing about the code, so on any other run the comparison covers the rows
 //! that ran: each must be in the document, and equal to it unless the document marks that row
 //! `not run`. Only a full run detects a document row the code no longer produces.
+//!
+//! The reference answers come from the `GnuPG` agent of the host, and another version can answer
+//! differently. When the host's `GnuPG` is not the one named in the document's host block, the
+//! reference answer and the verdict, which is derived from it, are not compared. The rows, their
+//! order and the Gate's answers still are.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -233,10 +238,24 @@ fn show(cells: &[String]) -> String {
     cells.join(" | ")
 }
 
-/// Whether the checked-in matrix is the one `rows` make, under the rules of the module
+/// The `GnuPG` line of the document's host block, without its label.
+fn documented_gnupg(doc: &str) -> Result<Option<&str>, String> {
+    let block = between(doc, HOST_BEGIN, HOST_END)?;
+    Ok(block
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("- GnuPG: ")))
+}
+
+/// Whether the checked-in matrix is the one `rows` make on `host`, under the rules of the module
 /// documentation. The error lists what differs.
-pub fn check(doc: &str, rows: &[Row]) -> Result<(), String> {
+pub fn check(doc: &str, host: &Host, rows: &[Row]) -> Result<(), String> {
     let existing = checked_in(doc)?;
+    let same_agent = documented_gnupg(doc)? == Some(host.gnupg.as_str());
+    let compared: &[usize] = if same_agent {
+        &[0, 1, 2, 3, 4]
+    } else {
+        &[0, 1, 3]
+    };
     let full = !rows.iter().any(is_not_run);
     let mut problems = Vec::new();
     let find = |row: &Row| {
@@ -253,7 +272,9 @@ pub fn check(doc: &str, rows: &[Row]) -> Result<(), String> {
             Some(at) => {
                 let old = &existing[at];
                 let old_not_run = old.get(4).is_some_and(|v| v.starts_with("not run"));
-                if old[..] != new[..] && (full || !(is_not_run(row) || old_not_run)) {
+                let differs = old.len() != new.len()
+                    || compared.iter().any(|&column| old[column] != new[column]);
+                if differs && (full || !(is_not_run(row) || old_not_run)) {
                     problems.push(format!(
                         "differs: document {} | generated {}",
                         show(old),

@@ -106,7 +106,7 @@ The test compares the checked-in matrix with the rows of the run.
 
 - On a full run, where every row ran, the two must be equal.
 - On a run where some row did not run, the test checks the rows that ran. Each must be in the document and equal to it, unless the document marks that row `not run`. Only a full run finds a document row that the code no longer produces.
-- The host block is not compared. Regeneration rewrites it.
+- The host block is not compared. Regeneration rewrites it, except that the test reads its GnuPG line. When the host's GnuPG is another version, the reference answer and the verdict columns are not compared, because the reference answers come from that agent. The rows, their order and the Gate's answers still are.
 
 Two more tests guard the document. The headings of the Deviations chapter must be the names on the harness's deviation lists. Each name on those lists must have a `stricter` row in the matrix of a run that compared its Socket.
 

@@ -94,7 +94,7 @@ fn the_published_matrix_is_what_the_suites_produce() {
         std::fs::write(&path, doc).unwrap();
         return;
     }
-    if let Err(problems) = matrix::check(&doc, &rows) {
+    if let Err(problems) = matrix::check(&doc, &Host::detect(), &rows) {
         panic!(
             "docs/security-tests.md is not what this run produced; regenerate it with \
              SERENO_UPDATE_DOCS=1 cargo test -p sereno-gate --test security_doc\n{problems}"
@@ -193,10 +193,34 @@ fn a_document_made_from_rows_matches_those_rows_and_keeps_its_prose() {
     let doc = published(&rows());
     assert!(doc.starts_with("Prose.\n"));
     assert!(doc.contains("More prose.") && doc.ends_with("End.\n"));
-    assert_eq!(matrix::check(&doc, &rows()), Ok(()));
+    assert_eq!(matrix::check(&doc, &host(), &rows()), Ok(()));
     assert!(doc.contains("| extra | `NOP` | `OK` | `OK` | same |"));
     assert!(doc.contains("- GnuPG: gpg-agent (GnuPG) 2.4.9"));
     assert!(doc.contains("This was a full run"));
+}
+
+#[test]
+fn another_gnupg_version_does_not_compare_the_reference_answer_or_the_verdict() {
+    let doc = published(&rows());
+    let other = Host {
+        gnupg: "gpg-agent (GnuPG) 2.4.4".to_owned(),
+        ..host()
+    };
+    let mut refused_earlier = rows();
+    refused_earlier[0] = row(
+        SocketKind::Extra,
+        "NOP",
+        "ERR 1 Forbidden <GPG Agent>",
+        "OK",
+        Verdict::BothRefuse,
+    );
+    assert_eq!(matrix::check(&doc, &other, &refused_earlier), Ok(()));
+    assert!(matrix::check(&doc, &host(), &refused_earlier).is_err());
+    // The Gate's answer, the rows and their order are still compared.
+    let mut changed = rows();
+    changed[1].gate = "OK".to_owned();
+    assert!(matrix::check(&doc, &other, &changed).is_err());
+    assert!(matrix::check(&doc, &other, &rows()[..2]).is_err());
 }
 
 #[test]
@@ -204,17 +228,17 @@ fn a_changed_answer_a_changed_verdict_and_a_missing_row_make_the_document_stale(
     let doc = published(&rows());
     let mut changed = rows();
     changed[1].gate = "OK".to_owned();
-    let error = matrix::check(&doc, &changed).unwrap_err();
+    let error = matrix::check(&doc, &host(), &changed).unwrap_err();
     assert!(error.contains("GETINFO pid"), "{error}");
 
     let mut verdict = rows();
     verdict[0].verdict = Verdict::BothRefuse;
-    assert!(matrix::check(&doc, &verdict).is_err());
+    assert!(matrix::check(&doc, &host(), &verdict).is_err());
 
     let mut more = rows();
     more.push(same(SocketKind::Browser, "NOP", "OK"));
     assert!(
-        matrix::check(&doc, &more)
+        matrix::check(&doc, &host(), &more)
             .unwrap_err()
             .contains("missing from the document")
     );
@@ -225,14 +249,14 @@ fn on_a_full_run_a_row_the_code_no_longer_produces_makes_the_document_stale() {
     let doc = published(&rows());
     let fewer = rows()[..2].to_vec();
     assert!(
-        matrix::check(&doc, &fewer)
+        matrix::check(&doc, &host(), &fewer)
             .unwrap_err()
             .contains("no longer produced")
     );
     let mut reordered = rows();
     reordered.swap(0, 1);
     assert!(
-        matrix::check(&doc, &reordered)
+        matrix::check(&doc, &host(), &reordered)
             .unwrap_err()
             .contains("another order")
     );
@@ -254,14 +278,14 @@ fn a_row_that_did_not_run_is_not_compared_but_the_rows_that_ran_still_are() {
     // This host could not run it.
     let mut partial = rows();
     partial.push(not_run(SocketKind::Extra, "real namespaces: isolation"));
-    assert_eq!(matrix::check(&doc, &partial), Ok(()));
+    assert_eq!(matrix::check(&doc, &host(), &partial), Ok(()));
     // A row that ran is still compared, and a row that ran with no counterpart in the document
     // is stale.
     partial[0].gate = "ERR 1".to_owned();
-    assert!(matrix::check(&doc, &partial).is_err());
+    assert!(matrix::check(&doc, &host(), &partial).is_err());
     partial[0] = same(SocketKind::Extra, "NOP (new)", "OK");
     assert!(
-        matrix::check(&doc, &partial)
+        matrix::check(&doc, &host(), &partial)
             .unwrap_err()
             .contains("missing from the document")
     );
@@ -278,7 +302,7 @@ fn a_document_made_on_a_host_that_could_not_run_a_row_says_so_and_the_row_stays_
     assert!(doc.contains(
         "| ssh | `real namespaces: isolation` | not run | not run | not run: no user namespaces |"
     ));
-    assert_eq!(matrix::check(&doc, &partial), Ok(()));
+    assert_eq!(matrix::check(&doc, &host(), &partial), Ok(()));
 }
 
 #[test]
@@ -312,7 +336,7 @@ fn a_deviation_no_row_shows_is_found_unless_nothing_was_compared() {
 fn a_pipe_in_a_command_survives_the_table() {
     let rows = vec![same(SocketKind::Extra, "NOP a|b", "OK a|b")];
     let doc = published(&rows);
-    assert_eq!(matrix::check(&doc, &rows), Ok(()));
+    assert_eq!(matrix::check(&doc, &host(), &rows), Ok(()));
 }
 
 #[test]
@@ -337,5 +361,5 @@ fn a_document_without_its_markers_or_with_a_marker_twice_is_refused() {
     assert!(matrix::update("no markers", &host(), &rows()).is_err());
     let twice = format!("{SKELETON}\n<!-- matrix:begin -->\n");
     assert!(matrix::update(&twice, &host(), &rows()).is_err());
-    assert!(matrix::check("no markers", &rows()).is_err());
+    assert!(matrix::check("no markers", &host(), &rows()).is_err());
 }
