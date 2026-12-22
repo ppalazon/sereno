@@ -7,6 +7,9 @@ rust = { version = "1.100.1", components = "rustfmt,clippy,llvm-tools" }
 "cargo:cargo-llvm-cov" = "0.9.4"
 hk = "2.18.0"
 betterleaks = "2.0.3"
+cargo-deny = "0.22.3"
+zizmor = "1.33.1"
+actionlint = "1.7.12"
 
 [hooks]
 postinstall = { task = "setup" }
@@ -31,6 +34,17 @@ run = "cargo test --workspace"
 [tasks.lint]
 description = "Run every hk check on all files"
 run = "hk check --all"
+
+[tasks.deny]
+description = "Check dependency licenses, advisories and sources against deny.toml"
+run = "cargo deny check"
+
+[tasks.lint-workflows]
+description = "Lint the GitHub Actions workflows"
+run = [
+  "actionlint",
+  "zizmor .github",
+]
 
 [tasks.fmt]
 description = "Run every hk fix on all files"

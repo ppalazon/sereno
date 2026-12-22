@@ -1,0 +1,25 @@
+# cargo-deny configuration. Run it with `mise run deny`; CI runs the same task.
+
+[graph]
+# The shipped programs are Linux-only. Dependencies of other platforms are not checked.
+targets = ["x86_64-unknown-linux-gnu"]
+
+[advisories]
+ignore = []
+
+[licenses]
+# Sereno is Apache-2.0. Everything below is compatible with it. A dependency under another
+# license fails the check, so a copyleft crate cannot arrive unnoticed.
+allow = ["Apache-2.0", "Apache-2.0 WITH LLVM-exception", "MIT", "Zlib"]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Workspace crates depend on each other by path, without a version.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
