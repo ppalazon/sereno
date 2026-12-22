@@ -18,7 +18,7 @@ test-support = ["x11rb/xtest"]
 fontdue = "0.9"
 rustix = { version = "1.1", features = ["event"] }
 sereno-secmem = { path = "../secmem" }
-x11rb = { version = "0.13", features = ["randr"] }
+x11rb = { version = "0.14", features = ["randr"] }
 xkeysym = "0.2"
 
 [dev-dependencies]
