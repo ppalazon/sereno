@@ -14,6 +14,7 @@ All steps are safe: they write only under `target/`, `mutants.out/` (ignored by 
 |---|---|
 | `mise` with the tools of `mise.toml` | `mise install`, then `cargo mutants --version` and `cargo llvm-cov --version` |
 | GnuPG 2.4 (`gpg`, `gpg-agent`, `gpgconf`) | `gpg --version` |
+| `scdaemon`, so that the reference agent answers `SCD` commands as the checked-in matrix records | `ls /usr/lib/gnupg/scdaemon /usr/libexec/scdaemon` shows one |
 | `Xvfb` | `command -v Xvfb` |
 | `sshd`, run without privileges by the tests | `ls /usr/sbin/sshd /usr/bin/sshd` shows one |
 | `ssh`, `ssh-add`, `git`, `openssl` | `command -v ssh ssh-add git openssl` |

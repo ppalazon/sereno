@@ -28,7 +28,7 @@ jobs:
       - name: Install the programs the tests start
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends gnupg xvfb openssh-server openssl git
+          sudo apt-get install --yes --no-install-recommends gnupg scdaemon xvfb openssh-server openssl git
       - name: Allow unprivileged user namespaces
         # Ubuntu 24.04 blocks them by default with AppArmor. The Gate needs them.
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
