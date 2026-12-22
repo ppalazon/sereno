@@ -3,11 +3,11 @@ id: doc-04
 title: Sereno open risks
 type: other
 created_date: '2026-12-17T13:28:16Z'
-updated_date: '2026-12-22T08:31:36Z'
+updated_date: '2026-12-22T10:07:36Z'
 ---
 # Open risks
 
-Status: R1 is not reproduced on the one kernel tested and stays open until CI confirms it on the runner kernel. R2 needs a user decision. Raised by ticket 04. The Gate runs the agent in a user and mount namespace with a `tmpfs` over the agent's socket directory only. The real-namespace tests pass on a host that allows unprivileged user namespaces (Linux 7.3.9, GnuPG 2.4.9) and print `SKIPPED:` on a host that refuses them. `doc-01` (Isolation) and `docs/setup.md` (Known limits) say the same.
+Status: R1 is not reproduced on the two kernels tested, and a test checks it on every CI run. R2 needs a user decision. Raised by ticket 04. The Gate runs the agent in a user and mount namespace with a `tmpfs` over the agent's socket directory only. The real-namespace tests pass on a host that allows unprivileged user namespaces (Linux 7.3.9, GnuPG 2.4.9) and print `SKIPPED:` on a host that refuses them. `doc-01` (Isolation) and `docs/setup.md` (Known limits) say the same.
 
 ## R1: User namespace may weaken memory protection
 
@@ -19,7 +19,7 @@ Effect if it held: the user namespace would defeat the non-dumpable protection t
 **Observation.**
 On Linux 7.3.9 with GnuPG 2.4.9, a process of the same uid outside the namespace could not open `/proc/<agent>/mem` or `/proc/<agent>/environ` of the Gate's agent. The result is the same with `kernel.yama.ptrace_scope` set to 0 and to 1, so Yama is not what refuses it.
 `/proc/<agent>/maps` could be read. A stock non-dumpable `gpg-agent` refused it to the same uid in the same run. This shows the memory layout, not memory contents.
-The comparison covers one kernel and one run of each agent.
+The test below also passes on the GitHub-hosted `ubuntu-24.04` runner with GnuPG 2.4.4. The comparison covers two kernels and one run of each agent by hand.
 
 **Test.**
 `real_namespace_the_agents_memory_is_closed_to_the_same_user` in `crates/gate/tests/namespace.rs` opens both files from the agent's parent, so Yama would allow it and only the non-dumpable flag refuses. CI runs it on the runner kernel with `SERENO_REQUIRE_SECURITY_TESTS=1`.

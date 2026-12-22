@@ -67,7 +67,7 @@ The three programs must sit in one directory.
 
 ## Open risks
 
-Two weaknesses of the Gate's isolation are not resolved. They are recorded in [the open risks document](backlog/docs/01-sereno/doc-04%20-%20Sereno-open-risks.md). The user namespace may weaken the agent's memory protection (R1), and the X11 bind-mount requirement has no effect without `pivot_root` (R2). R1 was not reproduced on one tested kernel, and a test now checks it.
+Two weaknesses of the Gate's isolation are not resolved. They are recorded in [the open risks document](backlog/docs/01-sereno/doc-04%20-%20Sereno-open-risks.md). The user namespace may weaken the agent's memory protection (R1), and the X11 bind-mount requirement has no effect without `pivot_root` (R2). R1 was not reproduced on the two kernels tested, and a test checks it on every CI run.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
