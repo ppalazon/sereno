@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::clients::Bounded;
-use common::{Launcher, RunningGate, TestHome, process_alive, text, wait_for};
+use common::{Client, Launcher, RunningGate, TestHome, process_alive, text, wait_for};
 use sereno_assuan::{Code, ErrorCode, Source};
 use sereno_gate::{Command, Error, Policy, SessionPolicy, SocketKind, Verdict};
 
@@ -86,11 +86,17 @@ fn replies_come_back_as_the_agent_wrote_them() {
     let gate = gate(&home);
     let mut client = gate.client();
 
+    // The greeting names a process, and which one depends on the agent's libassuan. Compare it
+    // with what the agent says to a client of this same process, which has no Gate in between.
     let greeting = client.line().unwrap();
-    assert_eq!(
-        greeting,
-        format!("OK Pleased to meet you, process {}", gate.agent_pid)
+    assert!(
+        greeting.starts_with("OK Pleased to meet you"),
+        "{greeting:?}"
     );
+    let direct = Client::connect(&gate.runtime_dir.join("agent").join("S.gpg-agent"))
+        .line()
+        .unwrap();
+    assert_eq!(greeting, direct);
     let version = client.command("GETINFO version");
     assert_eq!(version.len(), 2);
     assert!(version[0].starts_with("D 2.4."), "{version:?}");
