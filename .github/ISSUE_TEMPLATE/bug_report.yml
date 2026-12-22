@@ -1,0 +1,33 @@
+name: Bug report
+description: Something does not work as docs/setup.md says it should.
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A vulnerability is not a bug report. Use the private reporting link on the issue chooser page instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The exact commands, including which Sockets you enabled.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Output of `uname -r`, `gpg --version | head -n 1`, `echo $XDG_SESSION_TYPE`, and the Sereno version.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The Gate's output and `journalctl --user -t sereno-gate` if the journal is available. Remove any secret first.
