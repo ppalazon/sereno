@@ -1,0 +1,10 @@
+Sereno
+Copyright (c) 2026 Pablo Palazon <git@ppalazon.dev>
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product bundles the DejaVu Sans and DejaVu Sans Bold fonts
+(crates/dialog/assets/DejaVuSans.ttf, DejaVuSans-Bold.ttf). They are
+Copyright (c) 2003 Bitstream, Inc. and Tavmjong Bah, with DejaVu changes in
+the public domain, and are distributed under the license in
+crates/dialog/assets/DejaVu-LICENSE.txt.

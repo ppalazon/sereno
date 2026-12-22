@@ -3,10 +3,13 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
+license = "Apache-2.0"
+repository = "https://github.com/ppalazon/sereno"
+authors = ["Pablo Palazon <git@ppalazon.dev>"]
 
 # `unsafe` is denied everywhere. Only `sereno-secmem` and syscall wrappers may opt
 # in with a module-level `#![allow(unsafe_code)]`; every other crate forbids it
