@@ -51,8 +51,11 @@ description = "Run every hk fix on all files"
 run = "hk fix --all"
 
 [tasks.check]
-description = "Lint and test; run before finishing a change"
-depends = ["lint", "test"]
+description = "Lint and test, in that order; run before finishing a change"
+run = [
+  { task = "lint" },
+  { task = "test" },
+]
 
 # Both test-quality tools run the whole test suite with real gpg-agent, Xvfb and sshd processes.
 # See docs/testing.md. A skipped test must fail, or a missing prerequisite looks like a pass.
